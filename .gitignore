@@ -1,0 +1,31 @@
+# Dependencies & build output
+node_modules/
+build/
+dist/
+coverage/
+
+# Environment & secrets
+.env*
+!.env.example
+
+# AI Studio & local tool artifacts
+.aistudio/
+.playwright-cli/
+
+# Backups & archives (never commit large archives to GitHub)
+backups/
+uploads/backups/
+*.zip
+*.tar.gz
+*.tgz
+*.bak
+
+# Runtime uploads, large media, & local server state (synced via Firebase/storage)
+uploads/*
+!uploads/.gitkeep
+
+# OS & logs
+.DS_Store
+Thumbs.db
+*.log
+npm-debug.log*

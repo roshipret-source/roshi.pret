@@ -1,0 +1,111 @@
+{
+  "entities": {
+    "StoreState": {
+      "title": "StoreState",
+      "description": "Global persistent state slices including storeSettings, logo, banners, hairCareSubcategories, categories, collections",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "storeSettings": { "type": "object" },
+        "hairCareSubcategories": { "type": "array" },
+        "homepageTopBanners": { "type": "array" },
+        "categories": { "type": "array" },
+        "collections": { "type": "array" },
+        "herbalEssenceSettings": { "type": "object" },
+        "womenCategoryVisuals": { "type": "object" },
+        "menCategoryVisuals": { "type": "object" },
+        "mainCategoryComingSoon": { "type": "object" },
+        "mainCategoryImages": { "type": "object" },
+        "subcategoryImages": { "type": "object" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["updatedAt"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Catalog product item with permanent media URLs",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "price": { "type": "number" },
+        "salePrice": { "type": "number" },
+        "image": { "type": "string" },
+        "images": { "type": "array" },
+        "videos": { "type": "array" },
+        "category": { "type": "string" },
+        "subcategory": { "type": "string" },
+        "stock": { "type": "number" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "name", "price"]
+    },
+    "MediaAsset": {
+      "title": "MediaAsset",
+      "description": "Uploaded media asset record with permanent storage URL",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "url": { "type": "string" },
+        "fileName": { "type": "string" },
+        "mimeType": { "type": "string" },
+        "sizeBytes": { "type": "number" },
+        "uploadedAt": { "type": "string" },
+        "entityType": { "type": "string" },
+        "entityId": { "type": "string" }
+      },
+      "required": ["id", "url", "uploadedAt"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Customer order record",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "items": { "type": "array" },
+        "total": { "type": "number" },
+        "status": { "type": "string" },
+        "customer": { "type": "object" },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["id", "items", "total"]
+    },
+    "AdminAuth": {
+      "title": "AdminAuth",
+      "description": "Administrative credential hashes, roles, and security session verification",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string" },
+        "username": { "type": "string" },
+        "role": { "type": "string" },
+        "displayName": { "type": "string" },
+        "passwordHash": { "type": "string" },
+        "salt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["email", "passwordHash", "salt"]
+    }
+  },
+  "firestore": {
+    "/store_state/{documentId}": {
+      "schema": "StoreState",
+      "description": "Global persistent store configuration and media settings"
+    },
+    "/products/{productId}": {
+      "schema": "Product",
+      "description": "Products in catalog"
+    },
+    "/media_assets/{assetId}": {
+      "schema": "MediaAsset",
+      "description": "Persistent media upload records"
+    },
+    "/orders/{orderId}": {
+      "schema": "Order",
+      "description": "Customer orders"
+    },
+    "/system/{systemDocId}": {
+      "schema": "StoreState",
+      "description": "System health and connection diagnostics"
+    }
+  }
+}

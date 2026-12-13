@@ -1,0 +1,6 @@
+{
+  "name": "ROSHI'S - Modern Ready-Made Fashion",
+  "description": "ROSHI'S premium ready-made clothing brand for women, men, and kids in Pakistan. Effortless style, contemporary pret, and elevated fashion.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
