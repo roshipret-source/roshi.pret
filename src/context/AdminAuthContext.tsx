@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, ReactNode, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, ReactNode, useCallback, useRef } from 'react';
 
 export interface AdminUser {
   email: string;
@@ -43,7 +43,29 @@ interface AdminAuthContextType {
 
 const AdminAuthContext = createContext<AdminAuthContextType | undefined>(undefined);
 
-const TOKEN_KEY = 'roshis_admin_session_token';
+const LEGACY_TOKEN_KEY = 'roshis_admin_session_token';
+
+async function safeParseJson(res: Response): Promise<Record<string, any> | null> {
+  const contentType = res.headers.get('content-type') || '';
+  if (!contentType.toLowerCase().includes('application/json')) {
+    return null;
+  }
+  try {
+    return (await res.json()) as Record<string, any>;
+  } catch {
+    return null;
+  }
+}
+
+function clearLegacyBrowserTokens(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.removeItem(LEGACY_TOKEN_KEY);
+    sessionStorage.removeItem(LEGACY_TOKEN_KEY);
+  } catch {
+    // Ignore storage access errors in restricted browsing contexts
+  }
+}
 
 export const AdminAuthProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
   const [isAdminAuthenticated, setIsAdminAuthenticated] = useState<boolean>(false);
@@ -55,48 +77,61 @@ export const AdminAuthProvider: React.FC<{ children: ReactNode }> = ({ children 
   const [adminUser, setAdminUser] = useState<AdminUser | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
 
-  // Retrieve token from storage
-  const getStoredToken = (): string | null => {
-    if (typeof window === 'undefined') return null;
-    return localStorage.getItem(TOKEN_KEY) || sessionStorage.getItem(TOKEN_KEY);
-  };
+  // In-memory bearer fallback for strict iframe contexts; primary persistence is HttpOnly cookie
+  const inMemoryTokenRef = useRef<string | null>(null);
 
-  // Clear stored tokens
-  const clearStoredToken = () => {
-    if (typeof window === 'undefined') return;
-    localStorage.removeItem(TOKEN_KEY);
-    sessionStorage.removeItem(TOKEN_KEY);
-  };
+  const buildAuthHeaders = useCallback((includeJsonContentType = true): Record<string, string> => {
+    const headers: Record<string, string> = {
+      'X-Requested-With': 'XMLHttpRequest',
+    };
+    if (includeJsonContentType) {
+      headers['Content-Type'] = 'application/json';
+    }
+    if (inMemoryTokenRef.current) {
+      headers.Authorization = `Bearer ${inMemoryTokenRef.current}`;
+    }
+    return headers;
+  }, []);
 
   // Check setup status
   const checkSetupStatus = useCallback(async () => {
     try {
-      const res = await fetch('/api/admin/setup-status');
-      if (res.ok) {
-        const data = await res.json();
+      const res = await fetch('/api/admin/setup-status', {
+        method: 'GET',
+        credentials: 'include',
+        cache: 'no-store',
+      });
+      const data = await safeParseJson(res);
+      if (res.ok && data) {
         setIsSetupCompleted(Boolean(data.setupCompleted));
         setRequiresEmailVerification(Boolean(data.requiresVerification));
         if (data.pendingEmail) setPendingEmail(data.pendingEmail);
         if (data.pendingUsername) setPendingUsername(data.pendingUsername);
       }
     } catch (err) {
-      console.warn('Setup status check error:', err);
+      console.warn('Setup status check notice:', err);
     }
   }, []);
 
-  // Verify existing session on application boot
+  // Verify existing session on application boot using HttpOnly cookie (or in-memory token)
   const verifySession = useCallback(async () => {
+    clearLegacyBrowserTokens();
     try {
       // 1. Check if setup is completed first
-      const statusRes = await fetch('/api/admin/setup-status');
-      if (statusRes.ok) {
-        const statusData = await statusRes.json();
+      const statusRes = await fetch('/api/admin/setup-status', {
+        method: 'GET',
+        credentials: 'include',
+        cache: 'no-store',
+      });
+      const statusData = await safeParseJson(statusRes);
+      if (statusRes.ok && statusData) {
         setIsSetupCompleted(Boolean(statusData.setupCompleted));
         setRequiresEmailVerification(Boolean(statusData.requiresVerification));
         if (statusData.pendingEmail) setPendingEmail(statusData.pendingEmail);
         if (statusData.pendingUsername) setPendingUsername(statusData.pendingUsername);
 
         if (!statusData.setupCompleted) {
+          inMemoryTokenRef.current = null;
           setIsAdminAuthenticated(false);
           setAdminUser(null);
           setIsAuthLoading(false);
@@ -104,45 +139,34 @@ export const AdminAuthProvider: React.FC<{ children: ReactNode }> = ({ children 
         }
       }
 
-      // 2. Check token if setup is completed
-      const token = getStoredToken();
-      if (!token) {
-        setIsAdminAuthenticated(false);
-        setAdminUser(null);
+      // 2. Verify active HttpOnly cookie or in-memory session with server
+      const response = await fetch('/api/admin/session', {
+        method: 'GET',
+        credentials: 'include',
+        cache: 'no-store',
+        headers: buildAuthHeaders(false),
+      });
+
+      const data = await safeParseJson(response);
+      if (response.ok && data && data.authenticated && data.user) {
+        setIsAdminAuthenticated(true);
+        setAdminUser(data.user as AdminUser);
         setIsAuthLoading(false);
         return;
       }
 
-      const response = await fetch('/api/admin/session', {
-        method: 'GET',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-      });
-
-      if (response.ok) {
-        const data = await response.json();
-        if (data.authenticated && data.user) {
-          setIsAdminAuthenticated(true);
-          setAdminUser(data.user);
-          setIsAuthLoading(false);
-          return;
-        }
-      }
-
-      // If invalid or expired
-      clearStoredToken();
+      inMemoryTokenRef.current = null;
       setIsAdminAuthenticated(false);
       setAdminUser(null);
     } catch (err) {
-      console.warn('Admin session validation network notice:', err);
+      console.warn('Admin session validation notice:', err);
+      inMemoryTokenRef.current = null;
       setIsAdminAuthenticated(false);
       setAdminUser(null);
     } finally {
       setIsAuthLoading(false);
     }
-  }, []);
+  }, [buildAuthHeaders]);
 
   useEffect(() => {
     verifySession();
@@ -159,11 +183,18 @@ export const AdminAuthProvider: React.FC<{ children: ReactNode }> = ({ children 
     try {
       const res = await fetch('/api/admin/setup', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: buildAuthHeaders(true),
         body: JSON.stringify(payload),
       });
 
-      const data = await res.json();
+      const data = await safeParseJson(res);
+      if (!data) {
+        const errorMsg = 'Authentication service is temporarily unavailable. Please try again in a moment.';
+        setAuthError(errorMsg);
+        return { success: false, error: errorMsg };
+      }
+
       if (!res.ok || !data.success) {
         const errorMsg = data.error || 'Failed to initiate admin setup.';
         setAuthError(errorMsg);
@@ -180,7 +211,7 @@ export const AdminAuthProvider: React.FC<{ children: ReactNode }> = ({ children 
         verificationCode: data.verificationCode,
       };
     } catch (err: any) {
-      const errorMsg = err.message || 'Network error during administrator setup.';
+      const errorMsg = err?.message || 'Network error during administrator setup.';
       setAuthError(errorMsg);
       return { success: false, error: errorMsg };
     }
@@ -196,21 +227,26 @@ export const AdminAuthProvider: React.FC<{ children: ReactNode }> = ({ children 
     try {
       const res = await fetch('/api/admin/verify-setup-email', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: buildAuthHeaders(true),
         body: JSON.stringify(payload),
       });
 
-      const data = await res.json();
+      const data = await safeParseJson(res);
+      if (!data) {
+        const errorMsg = 'Authentication service is temporarily unavailable. Please try again.';
+        setAuthError(errorMsg);
+        return { success: false, error: errorMsg };
+      }
+
       if (!res.ok || !data.success) {
         const errorMsg = data.error || 'Email verification failed.';
         setAuthError(errorMsg);
         return { success: false, error: errorMsg };
       }
 
-      // Store initial session token
       if (data.token) {
-        localStorage.setItem(TOKEN_KEY, data.token);
-        sessionStorage.setItem(TOKEN_KEY, data.token);
+        inMemoryTokenRef.current = String(data.token);
       }
 
       setIsSetupCompleted(true);
@@ -218,12 +254,12 @@ export const AdminAuthProvider: React.FC<{ children: ReactNode }> = ({ children 
       setPendingEmail(null);
       setPendingUsername(null);
       setIsAdminAuthenticated(true);
-      setAdminUser(data.user);
+      setAdminUser(data.user as AdminUser);
       setAuthError(null);
 
       return { success: true };
     } catch (err: any) {
-      const errorMsg = err.message || 'Network error during email verification.';
+      const errorMsg = err?.message || 'Network error during email verification.';
       setAuthError(errorMsg);
       return { success: false, error: errorMsg };
     }
@@ -234,15 +270,19 @@ export const AdminAuthProvider: React.FC<{ children: ReactNode }> = ({ children 
     try {
       const res = await fetch('/api/admin/resend-verification-email', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: buildAuthHeaders(true),
       });
-      const data = await res.json();
+      const data = await safeParseJson(res);
+      if (!data) {
+        return { success: false, error: 'Authentication service is temporarily unavailable. Please try again.' };
+      }
       if (!res.ok || !data.success) {
         return { success: false, error: data.error || 'Failed to resend verification email.' };
       }
       return { success: true, verificationCode: data.verificationCode };
     } catch (err: any) {
-      return { success: false, error: err.message || 'Network error resending email.' };
+      return { success: false, error: err?.message || 'Network error resending email.' };
     }
   };
 
@@ -253,30 +293,41 @@ export const AdminAuthProvider: React.FC<{ children: ReactNode }> = ({ children 
     rememberMe = false
   ): Promise<{ success: boolean; error?: string }> => {
     setAuthError(null);
+    clearLegacyBrowserTokens();
     try {
       const res = await fetch('/api/admin/login', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: buildAuthHeaders(true),
         body: JSON.stringify({ identifier, password, rememberMe }),
       });
 
-      const data = await res.json();
+      const data = await safeParseJson(res);
+      if (!data) {
+        const errorMsg =
+          res.status === 404
+            ? 'Admin authentication endpoint was not found on the server. Please deploy the latest update and retry.'
+            : 'Unable to reach the admin authentication service. Please check your connection and try again.';
+        setAuthError(errorMsg);
+        return { success: false, error: errorMsg };
+      }
+
       if (!res.ok || !data.success) {
         const errorMsg = data.error || 'Invalid username/email or password.';
         setAuthError(errorMsg);
         return { success: false, error: errorMsg };
       }
 
-      const token = data.token;
-      localStorage.setItem(TOKEN_KEY, token);
-      sessionStorage.setItem(TOKEN_KEY, token);
+      if (data.token) {
+        inMemoryTokenRef.current = String(data.token);
+      }
 
       setIsAdminAuthenticated(true);
-      setAdminUser(data.user);
+      setAdminUser(data.user as AdminUser);
       setAuthError(null);
       return { success: true };
     } catch (err: any) {
-      const errorMsg = err.message || 'Network error while attempting to sign in.';
+      const errorMsg = err?.message || 'Network error while attempting to sign in.';
       setAuthError(errorMsg);
       return { success: false, error: errorMsg };
     }
@@ -284,24 +335,21 @@ export const AdminAuthProvider: React.FC<{ children: ReactNode }> = ({ children 
 
   // Sign Out
   const logout = async (): Promise<void> => {
-    const token = getStoredToken();
-    clearStoredToken();
+    const activeHeaders = buildAuthHeaders(true);
+    inMemoryTokenRef.current = null;
+    clearLegacyBrowserTokens();
     setIsAdminAuthenticated(false);
     setAdminUser(null);
     setAuthError(null);
 
-    if (token) {
-      try {
-        await fetch('/api/admin/logout', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${token}`,
-            'Content-Type': 'application/json',
-          },
-        });
-      } catch (e) {
-        console.warn('Logout server notification notice:', e);
-      }
+    try {
+      await fetch('/api/admin/logout', {
+        method: 'POST',
+        credentials: 'include',
+        headers: activeHeaders,
+      });
+    } catch (e) {
+      console.warn('Logout server notification notice:', e);
     }
   };
 
@@ -312,11 +360,15 @@ export const AdminAuthProvider: React.FC<{ children: ReactNode }> = ({ children 
     try {
       const res = await fetch('/api/admin/request-password-reset', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: buildAuthHeaders(true),
         body: JSON.stringify({ email }),
       });
 
-      const data = await res.json();
+      const data = await safeParseJson(res);
+      if (!data) {
+        return { success: false, error: 'Unable to reach the password recovery service. Please try again.' };
+      }
       if (!res.ok || !data.success) {
         return { success: false, error: data.error || 'Failed to request password recovery code.' };
       }
@@ -328,7 +380,7 @@ export const AdminAuthProvider: React.FC<{ children: ReactNode }> = ({ children 
         message: data.message,
       };
     } catch (err: any) {
-      return { success: false, error: err.message || 'Network error during reset request.' };
+      return { success: false, error: err?.message || 'Network error during reset request.' };
     }
   };
 
@@ -342,17 +394,21 @@ export const AdminAuthProvider: React.FC<{ children: ReactNode }> = ({ children 
     try {
       const res = await fetch('/api/admin/reset-password', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: buildAuthHeaders(true),
         body: JSON.stringify({ email, resetCode, newPassword, confirmNewPassword }),
       });
 
-      const data = await res.json();
+      const data = await safeParseJson(res);
+      if (!data) {
+        return { success: false, error: 'Unable to reach the password recovery service. Please try again.' };
+      }
       if (!res.ok || !data.success) {
         return { success: false, error: data.error || 'Failed to update administrative password.' };
       }
 
-      // Invalidate existing credentials & storage on reset
-      clearStoredToken();
+      inMemoryTokenRef.current = null;
+      clearLegacyBrowserTokens();
       setIsAdminAuthenticated(false);
       setAdminUser(null);
 
@@ -361,7 +417,7 @@ export const AdminAuthProvider: React.FC<{ children: ReactNode }> = ({ children 
         message: data.message || 'Password updated successfully.',
       };
     } catch (err: any) {
-      return { success: false, error: err.message || 'Network error updating password.' };
+      return { success: false, error: err?.message || 'Network error updating password.' };
     }
   };
 
