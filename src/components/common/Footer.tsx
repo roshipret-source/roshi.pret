@@ -137,64 +137,81 @@ export const Footer: React.FC = () => {
                 <ul className="space-y-1.5 text-[11px] text-stone-300 font-sans leading-snug">
                   <li>
                     <button
+                      type="button"
+                      onClick={() => navigate('shop')}
+                      className="hover:text-white transition-colors text-left block w-full py-0.5 cursor-pointer"
+                    >
+                      Shop All
+                    </button>
+                  </li>
+                  <li>
+                    <button
+                      type="button"
                       onClick={() => navigate('women', undefined, 'women')}
-                      className="hover:text-white transition-colors text-left block w-full py-0.5"
+                      className="hover:text-white transition-colors text-left block w-full py-0.5 cursor-pointer"
                     >
                       Women’s Pret
                     </button>
                   </li>
                   <li>
                     <button
+                      type="button"
                       onClick={() => navigate('western-wear', undefined, 'western-wear')}
-                      className="hover:text-white transition-colors text-left block w-full py-0.5"
+                      className="hover:text-white transition-colors text-left block w-full py-0.5 cursor-pointer"
                     >
                       Western Wear
                     </button>
                   </li>
                   <li>
                     <button
-                      onClick={() => navigate('women', undefined, 'women', 'Innerwear')}
-                      className="hover:text-white transition-colors text-left block w-full py-0.5 text-stone-300"
+                      type="button"
+                      onClick={() => navigate('women', undefined, 'women', 'inner-wear')}
+                      className="hover:text-white transition-colors text-left block w-full py-0.5 text-stone-300 cursor-pointer"
                     >
                       Women’s Innerwear
                     </button>
                   </li>
                   <li>
                     <button
+                      type="button"
                       onClick={() => navigate('men', undefined, 'men')}
-                      className="hover:text-white transition-colors text-left block w-full py-0.5"
+                      className="hover:text-white transition-colors text-left block w-full py-0.5 cursor-pointer"
                     >
                       Men’s Essentials
                     </button>
                   </li>
                   <li>
                     <button
+                      type="button"
                       onClick={() => navigate('kids', undefined, 'kids')}
-                      className="hover:text-white transition-colors text-left block w-full py-0.5"
+                      className="hover:text-white transition-colors text-left block w-full py-0.5 cursor-pointer"
                     >
                       Kids Collection
                     </button>
                   </li>
                   <li>
                     <button
-                      onClick={() => navigate('shop')}
-                      className="hover:text-white transition-colors text-left block w-full py-0.5"
+                      type="button"
+                      onClick={() => navigate('new-arrivals')}
+                      className="hover:text-white transition-colors text-left block w-full py-0.5 cursor-pointer"
                     >
                       New Arrivals
                     </button>
                   </li>
                   <li>
                     <button
+                      type="button"
                       onClick={() => navigate('collections')}
-                      className="hover:text-white transition-colors text-left block w-full py-0.5"
+                      className="hover:text-white transition-colors text-left block w-full py-0.5 cursor-pointer"
                     >
                       Collections
                     </button>
                   </li>
                   <li>
                     <button
-                      onClick={() => navigate('shop')}
-                      className="text-[#C9AA72] hover:text-white transition-colors text-left block w-full py-0.5"
+                      type="button"
+                      onClick={() => navigate('sale')}
+                      className="text-[#C9AA72] hover:text-white transition-colors text-left block w-full py-0.5 cursor-pointer"
                     >
                       Seasonal Sale
                     </button>
@@ -210,40 +227,45 @@ export const Footer: React.FC = () => {
                 <ul className="space-y-1.5 text-[11px] text-stone-300 font-sans leading-snug">
                   <li>
                     <button
+                      type="button"
                       onClick={() => navigate('contact')}
-                      className="hover:text-white transition-colors text-left block w-full py-0.5"
+                      className="hover:text-white transition-colors text-left block w-full py-0.5 cursor-pointer"
                     >
                       Contact Us
                     </button>
                   </li>
                   <li>
                     <button
-                      onClick={() => navigate('contact')}
-                      className="hover:text-white transition-colors text-left block w-full py-0.5"
+                      type="button"
+                      onClick={() => navigate('shipping-policy')}
+                      className="hover:text-white transition-colors text-left block w-full py-0.5 cursor-pointer"
                     >
                       Shipping & Delivery
                     </button>
                   </li>
                   <li>
                     <button
-                      onClick={() => navigate('contact')}
-                      className="hover:text-white transition-colors text-left block w-full py-0.5"
+                      type="button"
+                      onClick={() => navigate('return-policy')}
+                      className="hover:text-white transition-colors text-left block w-full py-0.5 cursor-pointer"
                     >
                       Returns & Exchanges
                     </button>
                   </li>
                   <li>
                     <button
+                      type="button"
                       onClick={() => openSizeGuide()}
-                      className="hover:text-white transition-colors text-left block w-full py-0.5"
+                      className="hover:text-white transition-colors text-left block w-full py-0.5 cursor-pointer"
                     >
                       Size Guide
                     </button>
                   </li>
                   <li>
                     <button
-                      onClick={() => navigate('contact')}
-                      className="hover:text-white transition-colors text-left block w-full py-0.5"
+                      type="button"
+                      onClick={() => navigate('faq')}
+                      className="hover:text-white transition-colors text-left block w-full py-0.5 cursor-pointer"
                     >
                       FAQs
                     </button>
@@ -273,48 +295,54 @@ export const Footer: React.FC = () => {
                 <ul className="space-y-1.5 text-[11px] text-stone-300 font-sans leading-snug">
                   <li>
                     <button
+                      type="button"
                       onClick={() => navigate('about')}
-                      className="hover:text-white transition-colors text-left block w-full py-0.5"
+                      className="hover:text-white transition-colors text-left block w-full py-0.5 cursor-pointer"
                     >
                       About Us
                     </button>
                   </li>
                   <li>
                     <button
+                      type="button"
                       onClick={() => navigate('about')}
-                      className="hover:text-white transition-colors text-left block w-full py-0.5"
+                      className="hover:text-white transition-colors text-left block w-full py-0.5 cursor-pointer"
                     >
                       Our Story & Craft
                     </button>
                   </li>
                   <li>
                     <button
+                      type="button"
                       onClick={() => navigate('contact')}
-                      className="hover:text-white transition-colors text-left block w-full py-0.5"
+                      className="hover:text-white transition-colors text-left block w-full py-0.5 cursor-pointer"
                     >
                       Contact
                     </button>
                   </li>
                   <li>
                     <button
-                      onClick={() => navigate('about')}
-                      className="hover:text-white transition-colors text-left block w-full py-0.5"
+                      type="button"
+                      onClick={() => navigate('privacy-policy')}
+                      className="hover:text-white transition-colors text-left block w-full py-0.5 cursor-pointer"
                     >
                       Privacy Policy
                     </button>
                   </li>
                   <li>
                     <button
-                      onClick={() => navigate('about')}
-                      className="hover:text-white transition-colors text-left block w-full py-0.5"
+                      type="button"
+                      onClick={() => navigate('terms')}
+                      className="hover:text-white transition-colors text-left block w-full py-0.5 cursor-pointer"
                     >
                       Terms & Conditions
                     </button>
                   </li>
                   <li className="pt-1">
                     <button
+                      type="button"
                       onClick={() => navigate('admin')}
-                      className="inline-flex items-center gap-1 text-stone-400 hover:text-white transition-colors text-left py-0.5 w-full"
+                      className="inline-flex items-center gap-1 text-stone-400 hover:text-white transition-colors text-left py-0.5 w-full cursor-pointer"
                     >
                       <ShieldCheck className="w-3 h-3 text-[#C9AA72] shrink-0" />
                       <span className="truncate">Admin Dashboard</span>
@@ -419,64 +447,81 @@ export const Footer: React.FC = () => {
             <ul className="space-y-2.5 text-xs text-stone-300 font-sans">
               <li>
                 <button
+                  type="button"
+                  onClick={() => navigate('shop')}
+                  className="hover:text-white transition-colors cursor-pointer"
+                >
+                  Shop All
+                </button>
+              </li>
+              <li>
+                <button
+                  type="button"
                   onClick={() => navigate('women', undefined, 'women')}
-                  className="hover:text-white transition-colors"
+                  className="hover:text-white transition-colors cursor-pointer"
                 >
                   Women’s Pret
                 </button>
               </li>
               <li>
                 <button
+                  type="button"
                   onClick={() => navigate('western-wear', undefined, 'western-wear')}
-                  className="hover:text-white transition-colors"
+                  className="hover:text-white transition-colors cursor-pointer"
                 >
                   Western Wear
                 </button>
               </li>
               <li>
                 <button
-                  onClick={() => navigate('women', undefined, 'women', 'Innerwear')}
-                  className="hover:text-white transition-colors text-stone-300"
+                  type="button"
+                  onClick={() => navigate('women', undefined, 'women', 'inner-wear')}
+                  className="hover:text-white transition-colors text-stone-300 cursor-pointer"
                 >
                   Women’s Innerwear
                 </button>
               </li>
               <li>
                 <button
+                  type="button"
                   onClick={() => navigate('men', undefined, 'men')}
-                  className="hover:text-white transition-colors"
+                  className="hover:text-white transition-colors cursor-pointer"
                 >
                   Men’s Essentials
                 </button>
               </li>
               <li>
                 <button
+                  type="button"
                   onClick={() => navigate('kids', undefined, 'kids')}
-                  className="hover:text-white transition-colors"
+                  className="hover:text-white transition-colors cursor-pointer"
                 >
                   Kids Collection
                 </button>
               </li>
               <li>
                 <button
-                  onClick={() => navigate('shop')}
-                  className="hover:text-white transition-colors"
+                  type="button"
+                  onClick={() => navigate('new-arrivals')}
+                  className="hover:text-white transition-colors cursor-pointer"
                 >
                   New Arrivals
                 </button>
               </li>
               <li>
                 <button
+                  type="button"
                   onClick={() => navigate('collections')}
-                  className="hover:text-white transition-colors"
+                  className="hover:text-white transition-colors cursor-pointer"
                 >
                   Collections
                 </button>
               </li>
               <li>
                 <button
-                  onClick={() => navigate('shop')}
-                  className="text-[#C9AA72] hover:text-white transition-colors"
+                  type="button"
+                  onClick={() => navigate('sale')}
+                  className="text-[#C9AA72] hover:text-white transition-colors cursor-pointer"
                 >
                   Seasonal Sale
                 </button>
@@ -492,40 +537,45 @@ export const Footer: React.FC = () => {
             <ul className="space-y-2.5 text-xs text-stone-300 font-sans">
               <li>
                 <button
+                  type="button"
                   onClick={() => navigate('contact')}
-                  className="hover:text-white transition-colors"
+                  className="hover:text-white transition-colors cursor-pointer"
                 >
                   Contact Us
                 </button>
               </li>
               <li>
                 <button
-                  onClick={() => navigate('contact')}
-                  className="hover:text-white transition-colors"
+                  type="button"
+                  onClick={() => navigate('shipping-policy')}
+                  className="hover:text-white transition-colors cursor-pointer"
                 >
                   Shipping & Delivery
                 </button>
               </li>
               <li>
                 <button
-                  onClick={() => navigate('contact')}
-                  className="hover:text-white transition-colors"
+                  type="button"
+                  onClick={() => navigate('return-policy')}
+                  className="hover:text-white transition-colors cursor-pointer"
                 >
                   Returns & Exchanges
                 </button>
               </li>
               <li>
                 <button
+                  type="button"
                   onClick={() => openSizeGuide()}
-                  className="hover:text-white transition-colors"
+                  className="hover:text-white transition-colors cursor-pointer"
                 >
                   Size Guide
                 </button>
               </li>
               <li>
                 <button
-                  onClick={() => navigate('contact')}
-                  className="hover:text-white transition-colors"
+                  type="button"
+                  onClick={() => navigate('faq')}
+                  className="hover:text-white transition-colors cursor-pointer"
                 >
                   FAQs
                 </button>
@@ -555,48 +605,54 @@ export const Footer: React.FC = () => {
             <ul className="space-y-2.5 text-xs text-stone-300 font-sans">
               <li>
                 <button
+                  type="button"
                   onClick={() => navigate('about')}
-                  className="hover:text-white transition-colors"
+                  className="hover:text-white transition-colors cursor-pointer"
                 >
                   About Us
                 </button>
               </li>
               <li>
                 <button
+                  type="button"
                   onClick={() => navigate('about')}
-                  className="hover:text-white transition-colors"
+                  className="hover:text-white transition-colors cursor-pointer"
                 >
                   Our Story & Craft
                 </button>
               </li>
               <li>
                 <button
+                  type="button"
                   onClick={() => navigate('contact')}
-                  className="hover:text-white transition-colors"
+                  className="hover:text-white transition-colors cursor-pointer"
                 >
                   Contact
                 </button>
               </li>
               <li>
                 <button
-                  onClick={() => navigate('about')}
-                  className="hover:text-white transition-colors"
+                  type="button"
+                  onClick={() => navigate('privacy-policy')}
+                  className="hover:text-white transition-colors cursor-pointer"
                 >
                   Privacy Policy
                 </button>
               </li>
               <li>
                 <button
-                  onClick={() => navigate('about')}
-                  className="hover:text-white transition-colors"
+                  type="button"
+                  onClick={() => navigate('terms')}
+                  className="hover:text-white transition-colors cursor-pointer"
                 >
                   Terms & Conditions
                 </button>
               </li>
               <li className="pt-2">
                 <button
+                  type="button"
                   onClick={() => navigate('admin')}
-                  className="inline-flex items-center gap-1.5 text-stone-400 hover:text-white transition-colors"
+                  className="inline-flex items-center gap-1.5 text-stone-400 hover:text-white transition-colors cursor-pointer"
                 >
                   <ShieldCheck className="w-3.5 h-3.5 text-[#C9AA72]" />
                   <span>Admin Dashboard</span>

@@ -251,11 +251,11 @@ export const ProductPurchaseActions: React.FC<ProductPurchaseActionsProps> = ({
               ? 'bg-stone-100 text-stone-400 cursor-not-allowed border border-stone-200'
               : 'bg-[#211C1D] hover:bg-black text-white shadow-xs cursor-pointer'
           }`}
-          title={isOutOfStock ? 'Currently Out of Stock' : 'Add to Shopping Bag'}
+          title={isOutOfStock ? 'Currently Out of Stock' : 'Add to Cart'}
           aria-label={isOutOfStock ? 'Sold out' : `Add ${product.name} to cart`}
         >
           <ShoppingBag className="w-3 h-3 text-[#C9AA72]" />
-          <span>Add to Bag</span>
+          <span>Add to Cart</span>
         </button>
       </div>
 

@@ -114,16 +114,33 @@ export const matchAccessorySubcategory = (pSubcategory: string | undefined, filt
   const pSub = pSubcategory.trim().toLowerCase();
   const f = filterName.trim().toLowerCase();
   if (pSub === f) return true;
-  if (f === 'jewelry' && (pSub === 'jewellery' || pSub === 'jewelry')) return true;
-  if (f === 'watches' && (pSub === 'watch' || pSub === 'watches' || pSub === 'timepieces')) return true;
-  if ((f === 'bags' || f === 'handbags') && (pSub === 'bags' || pSub === 'handbag' || pSub === 'bag' || pSub === 'handbags' || pSub === 'potli' || pSub === 'clutch')) return true;
-  if (f === 'belts' && (pSub === 'belt' || pSub === 'belts')) return true;
-  if (f === 'wallets' && (pSub === 'wallet' || pSub === 'wallets')) return true;
-  if (f === 'sunglasses' && (pSub === 'sunglasses' || pSub === 'eyewear' || pSub === 'glasses')) return true;
-  if ((f === 'ties' || f === 'ties & cufflinks' || f === 'cufflinks') && (pSub === 'ties' || pSub === 'cufflinks' || pSub === 'necktie' || pSub === "men's accents" || pSub === 'men’s accents' || pSub === 'ties & cufflinks')) return true;
-  if (f === 'shawls & stoles' && (pSub === 'shawls & stoles' || pSub === 'shawls' || pSub === 'stoles' || pSub === 'stole' || pSub === 'shawl' || pSub === 'doshala')) return true;
-  if (f === 'fragrance' && (pSub === 'fragrance' || pSub === 'perfume' || pSub === 'oud' || pSub === 'attar')) return true;
-  if (f === 'shoes' && (pSub === 'shoes' || pSub === 'loafers' || pSub === 'footwear' || pSub === 'khussa' || pSub === 'jutti')) return true;
+  if ((f === 'jewelry' || f === 'jewellery') && (pSub === 'jewellery' || pSub === 'jewelry')) return true;
+  if ((f === 'watches' || f === 'watch') && (pSub === 'watch' || pSub === 'watches' || pSub === 'timepieces')) return true;
+  if ((f === 'bags' || f === 'handbags' || f === 'bag') && (pSub === 'bags' || pSub === 'handbag' || pSub === 'bag' || pSub === 'handbags' || pSub === 'potli' || pSub === 'clutch')) return true;
+  if ((f === 'belts' || f === 'belt') && (pSub === 'belt' || pSub === 'belts')) return true;
+  if ((f === 'wallets' || f === 'wallet') && (pSub === 'wallet' || pSub === 'wallets')) return true;
+  if ((f === 'sunglasses' || f === 'eyewear') && (pSub === 'sunglasses' || pSub === 'eyewear' || pSub === 'glasses')) return true;
+  if ((f === 'ties' || f === 'ties & cufflinks' || f === 'tie and cufflinks' || f === 'ties and cufflinks' || f === 'cufflinks') && (pSub === 'ties' || pSub === 'cufflinks' || pSub === 'necktie' || pSub === "men's accents" || pSub === 'men’s accents' || pSub === 'ties & cufflinks' || pSub === 'tie and cufflinks' || pSub === 'ties and cufflinks')) return true;
+  if ((f === 'shawls & stoles' || f === 'shawls and stoles' || f === 'shawls' || f === 'stoles') && (pSub === 'shawls & stoles' || pSub === 'shawls and stoles' || pSub === 'shawls' || pSub === 'stoles' || pSub === 'stole' || pSub === 'shawl' || pSub === 'doshala')) return true;
+  if ((f === 'fragrance' || f === 'fragrances' || f === 'perfume') && (pSub === 'fragrance' || pSub === 'fragrances' || pSub === 'perfume' || pSub === 'oud' || pSub === 'attar')) return true;
+  if ((f === 'shoes' || f === 'footwear') && (pSub === 'shoes' || pSub === 'loafers' || pSub === 'footwear' || pSub === 'khussa' || pSub === 'jutti')) return true;
+  return false;
+};
+
+export const matchHairCareSubcategory = (pSubcategory: string | undefined, filterName: string): boolean => {
+  if (!pSubcategory) return false;
+  const pSub = pSubcategory.trim().toLowerCase();
+  const f = filterName.trim().toLowerCase();
+  if (pSub === f) return true;
+  const pSlug = pSub.replace(/[\s-]+/g, '');
+  const fSlug = f.replace(/[\s-]+/g, '');
+  if (pSlug === fSlug) return true;
+  if ((f === 'hair oil' || f === 'oil') && (pSub === 'hair oil' || pSub === 'oil' || pSub.includes('hair oil'))) return true;
+  if ((f === 'shampoo') && pSub.includes('shampoo')) return true;
+  if ((f === 'conditioner') && pSub.includes('conditioner')) return true;
+  if ((f === 'serum' || f === 'hair serum') && (pSub === 'serum' || pSub === 'hair serum' || pSub.includes('serum'))) return true;
+  if ((f === 'hair mask' || f === 'mask') && (pSub === 'hair mask' || pSub === 'mask' || pSub.includes('mask'))) return true;
+  if ((f === 'hair protein' || f === 'protein') && (pSub === 'hair protein' || pSub === 'protein' || pSub.includes('protein'))) return true;
   return false;
 };
 
@@ -179,6 +196,28 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
   } | null>(null);
   const [accessoryCategoryFilter, setAccessoryCategoryFilter] = useState<string | null>(null);
   const [accessoryGenderFilter, setAccessoryGenderFilter] = useState<'men' | 'women' | null>(null);
+  const [urlVersion, setUrlVersion] = useState(0);
+
+  // Track browser Back/Forward (mobile swipe back & desktop history) so subcategory state always matches URL
+  useEffect(() => {
+    const syncFromHistory = () => setUrlVersion((v) => v + 1);
+    window.addEventListener('popstate', syncFromHistory);
+    window.addEventListener('hashchange', syncFromHistory);
+    return () => {
+      window.removeEventListener('popstate', syncFromHistory);
+      window.removeEventListener('hashchange', syncFromHistory);
+    };
+  }, []);
+
+  const pushHashUrl = (targetHash: string) => {
+    try {
+      if (window.location.hash !== targetHash) {
+        window.history.pushState(null, '', targetHash);
+      }
+    } catch {
+      // Ignore if iframe restricts history API
+    }
+  };
 
   // Active accessory categories from store or fallback
   const activeAccessoryItems: AccessoryCategoryItem[] = useMemo(() => {
@@ -211,8 +250,8 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
   // Sync accessoryCategoryFilter with filters.subcategory or URL when viewing accessories collection
   useEffect(() => {
     if (activeCategory === 'accessories') {
-      const hash = window.location.hash.toLowerCase();
-      const path = window.location.pathname.toLowerCase();
+      const hash = decodeURIComponent(window.location.hash || '').toLowerCase();
+      const path = decodeURIComponent(window.location.pathname || '').toLowerCase();
       const raw = hash + ' ' + path;
 
       // Sync gender if present in URL (strict matching to prevent 'women' matching 'men')
@@ -227,14 +266,20 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
         setAccessoryGenderFilter(null);
       }
 
-      if (filters.subcategory) {
+      const accMatch = raw.match(/accessories\/([^/?#\s]+)/i);
+      const urlSubSlug = accMatch && accMatch[1] && accMatch[1] !== 'all' ? accMatch[1].trim() : null;
+      const effectiveSub = urlSubSlug || filters.subcategory?.toLowerCase().trim() || null;
+
+      if (effectiveSub) {
         const found = activeAccessoryItems.find(
           (c: AccessoryCategoryItem) =>
-            c.name.toLowerCase() === filters.subcategory?.toLowerCase() ||
-            c.id === filters.subcategory?.toLowerCase() ||
-            ((filters.subcategory?.toLowerCase() === 'jewellery' || filters.subcategory?.toLowerCase() === 'jewelry') &&
+            c.name.toLowerCase() === effectiveSub ||
+            c.id.toLowerCase() === effectiveSub ||
+            c.name.toLowerCase().replace(/\s+/g, '-') === effectiveSub ||
+            matchAccessorySubcategory(c.name, effectiveSub) ||
+            ((effectiveSub === 'jewellery' || effectiveSub === 'jewelry') &&
               (c.id.includes('jewel') || c.name.toLowerCase().includes('jewel'))) ||
-            ((filters.subcategory?.toLowerCase() === 'fragrance' || filters.subcategory?.toLowerCase() === 'fragrances') &&
+            ((effectiveSub === 'fragrance' || effectiveSub === 'fragrances') &&
               (c.id.includes('fragran') || c.name.toLowerCase().includes('fragran')))
         );
         if (found) {
@@ -242,144 +287,177 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
           return;
         }
       }
-      for (const cat of activeAccessoryItems) {
-        if (
-          raw.includes(`accessories/${cat.id}`) ||
-          raw.includes(`accessories/${cat.name.toLowerCase().replace(/\s+/g, '-')}`)
-        ) {
-          setAccessoryCategoryFilter(cat.name);
-          return;
-        }
-      }
-      if (!filters.subcategory) {
-        setAccessoryCategoryFilter(null);
-      }
+      setAccessoryCategoryFilter(null);
     }
-  }, [activeCategory, filters.subcategory, activeAccessoryItems]);
+  }, [activeCategory, filters.subcategory, activeAccessoryItems, urlVersion]);
 
-  // Sync westernCategoryFilter with filters.subcategory when viewing western wear collection
+  // Sync westernCategoryFilter with filters.subcategory or URL when viewing western wear collection
   useEffect(() => {
     if (activeCategory === 'western-wear') {
-      if (filters.subcategory) {
+      const hash = decodeURIComponent(window.location.hash || '').toLowerCase();
+      const path = decodeURIComponent(window.location.pathname || '').toLowerCase();
+      const raw = hash + ' ' + path;
+      const westMatch = raw.match(/(?:western-wear|western)\/([^/?#\s]+)/i);
+      const urlSub = westMatch && westMatch[1] ? westMatch[1].trim() : null;
+      const effectiveSub = urlSub || filters.subcategory?.toLowerCase().trim() || null;
+
+      if (effectiveSub) {
         const found = DEFAULT_WESTERN_CATEGORY_ITEMS.find(
           (c) =>
-            c.name.toLowerCase() === filters.subcategory?.toLowerCase() ||
-            c.id === filters.subcategory?.toLowerCase() ||
-            (c.id === 'ww-blazers-jackets' && filters.subcategory?.toLowerCase().includes('blazer')) ||
-            (c.id === 'ww-dresses-jumpsuits' && (filters.subcategory?.toLowerCase().includes('dress') || filters.subcategory?.toLowerCase().includes('jumpsuit'))) ||
-            (c.id === 'ww-tops-shirts' && (filters.subcategory?.toLowerCase().includes('top') || filters.subcategory?.toLowerCase().includes('shirt'))) ||
-            (c.id === 'ww-co-ord-sets' && filters.subcategory?.toLowerCase().includes('co-ord')) ||
-            (c.id === 'ww-pants-trousers' && (filters.subcategory?.toLowerCase().includes('pant') || filters.subcategory?.toLowerCase().includes('trouser'))) ||
-            (c.id === 'ww-skirts' && filters.subcategory?.toLowerCase().includes('skirt'))
+            c.name.toLowerCase() === effectiveSub ||
+            c.id.toLowerCase() === effectiveSub ||
+            c.name.toLowerCase().replace(/\s+/g, '-') === effectiveSub ||
+            (c.id === 'ww-blazers-jackets' && effectiveSub.includes('blazer')) ||
+            (c.id === 'ww-dresses-jumpsuits' && (effectiveSub.includes('dress') || effectiveSub.includes('jumpsuit'))) ||
+            (c.id === 'ww-tops-shirts' && (effectiveSub.includes('top') || effectiveSub.includes('shirt'))) ||
+            (c.id === 'ww-co-ord-sets' && effectiveSub.includes('co-ord')) ||
+            (c.id === 'ww-pants-trousers' && (effectiveSub.includes('pant') || effectiveSub.includes('trouser'))) ||
+            (c.id === 'ww-skirts' && effectiveSub.includes('skirt'))
         );
-        if (found) {
-          setWesternCategoryFilter(found.name);
-        } else {
-          setWesternCategoryFilter(filters.subcategory);
-        }
+        setWesternCategoryFilter(found ? found.name : (filters.subcategory || null));
       } else {
         setWesternCategoryFilter(null);
       }
     }
-  }, [activeCategory, filters.subcategory]);
+  }, [activeCategory, filters.subcategory, urlVersion]);
 
-  // Sync menCategoryFilter with filters.subcategory when viewing men's collection
+  // Sync menCategoryFilter with filters.subcategory or URL when viewing men's collection
   useEffect(() => {
     if (activeCategory === 'men') {
-      if (filters.subcategory && MEN_EXACT_CATEGORIES.includes(filters.subcategory as any)) {
-        setMenCategoryFilter(filters.subcategory);
-      } else if (!filters.subcategory) {
+      const hash = decodeURIComponent(window.location.hash || '').toLowerCase();
+      const path = decodeURIComponent(window.location.pathname || '').toLowerCase();
+      const raw = hash + ' ' + path;
+      const menMatch = raw.match(/(?:^|\/|#\/)men\/([^/?#\s]+)/i);
+      const urlSub = menMatch && menMatch[1] ? menMatch[1].trim() : null;
+      const effectiveSub = urlSub || filters.subcategory?.toLowerCase().trim() || null;
+
+      if (effectiveSub) {
+        const matched = MEN_EXACT_CATEGORIES.find(
+          (c) =>
+            c.toLowerCase() === effectiveSub ||
+            c.toLowerCase().replace(/\s+/g, '-') === effectiveSub
+        );
+        setMenCategoryFilter(matched || null);
+      } else {
         setMenCategoryFilter(null);
       }
     }
-  }, [activeCategory, filters.subcategory]);
+  }, [activeCategory, filters.subcategory, urlVersion]);
 
-  // Sync kidsCategoryFilter with filters.subcategory when viewing kids collection
+  // Sync kidsCategoryFilter with filters.subcategory or URL when viewing kids collection
   useEffect(() => {
     if (activeCategory === 'kids') {
-      if (filters.subcategory && KIDS_EXACT_CATEGORIES.includes(filters.subcategory as any)) {
-        setKidsCategoryFilter(filters.subcategory);
-      } else if (!filters.subcategory) {
+      const hash = decodeURIComponent(window.location.hash || '').toLowerCase();
+      const path = decodeURIComponent(window.location.pathname || '').toLowerCase();
+      const raw = hash + ' ' + path;
+      const kidsMatch = raw.match(/(?:^|\/|#\/)kids\/([^/?#\s]+)/i);
+      const urlSub = kidsMatch && kidsMatch[1] ? kidsMatch[1].trim() : null;
+      const effectiveSub = urlSub || filters.subcategory?.toLowerCase().trim() || null;
+
+      if (effectiveSub) {
+        const matched = KIDS_EXACT_CATEGORIES.find(
+          (c) =>
+            c.toLowerCase() === effectiveSub ||
+            c.toLowerCase().replace(/\s+/g, '-') === effectiveSub
+        );
+        setKidsCategoryFilter(matched || null);
+      } else {
         setKidsCategoryFilter(null);
       }
     }
-  }, [activeCategory, filters.subcategory]);
+  }, [activeCategory, filters.subcategory, urlVersion]);
 
   // Sync hairCareCategoryFilter with filters.subcategory or URL when viewing hair care collection
   useEffect(() => {
     if (activeCategory === 'herbal-oil') {
-      const hash = window.location.hash.toLowerCase();
-      const path = window.location.pathname.toLowerCase();
+      const hash = decodeURIComponent(window.location.hash || '').toLowerCase();
+      const path = decodeURIComponent(window.location.pathname || '').toLowerCase();
       const raw = hash + ' ' + path;
-      if (filters.subcategory && HAIR_CARE_EXACT_CATEGORIES.includes(filters.subcategory as any)) {
-        setHairCareCategoryFilter(filters.subcategory);
-      } else if (raw.includes('hair-oil') || raw.includes('/oil')) {
-        setHairCareCategoryFilter('Hair Oil');
-      } else if (raw.includes('shampoo')) {
-        setHairCareCategoryFilter('Shampoo');
-      } else if (raw.includes('conditioner')) {
-        setHairCareCategoryFilter('Conditioner');
-      } else if (raw.includes('serum')) {
-        setHairCareCategoryFilter('Serum');
-      } else if (raw.includes('mask') || raw.includes('hair-mask')) {
-        setHairCareCategoryFilter('Hair Mask');
-      } else if (raw.includes('protein') || raw.includes('hair-protein')) {
-        setHairCareCategoryFilter('Hair Protein');
-      } else if (!filters.subcategory) {
+      const hcMatch = raw.match(/(?:hair-care|herbal-oil|haircare)\/([^/?#\s]+)/i);
+      const urlSub = hcMatch && hcMatch[1] ? hcMatch[1].trim() : null;
+      const effectiveSub = urlSub || filters.subcategory?.toLowerCase().trim() || null;
+
+      if (!effectiveSub) {
         setHairCareCategoryFilter(null);
+      } else if (effectiveSub.includes('hair-oil') || effectiveSub === 'oil' || effectiveSub === 'hair oil') {
+        setHairCareCategoryFilter('Hair Oil');
+      } else if (effectiveSub.includes('shampoo')) {
+        setHairCareCategoryFilter('Shampoo');
+      } else if (effectiveSub.includes('conditioner')) {
+        setHairCareCategoryFilter('Conditioner');
+      } else if (effectiveSub.includes('serum')) {
+        setHairCareCategoryFilter('Serum');
+      } else if (effectiveSub.includes('mask')) {
+        setHairCareCategoryFilter('Hair Mask');
+      } else if (effectiveSub.includes('protein')) {
+        setHairCareCategoryFilter('Hair Protein');
+      } else {
+        const matched = HAIR_CARE_EXACT_CATEGORIES.find(
+          (c) => c.toLowerCase() === effectiveSub || c.toLowerCase().replace(/\s+/g, '-') === effectiveSub
+        );
+        setHairCareCategoryFilter(matched || null);
       }
     }
-  }, [activeCategory, filters.subcategory]);
+  }, [activeCategory, filters.subcategory, urlVersion]);
 
   // Sync womenCategoryFilter and bottomSubcategoryFilter with filters.subcategory or URL path/hash
   useEffect(() => {
     if (activeCategory === 'women') {
-      const hash = window.location.hash.toLowerCase();
-      const path = window.location.pathname.toLowerCase();
+      const hash = decodeURIComponent(window.location.hash || '').toLowerCase();
+      const path = decodeURIComponent(window.location.pathname || '').toLowerCase();
       const raw = hash + ' ' + path;
-      if (
-        raw.includes('/women/inner-wear') ||
-        raw.includes('/women/innerwear') ||
-        raw.includes('#/women/inner-wear') ||
-        raw.includes('#/women/innerwear') ||
-        filters.subcategory?.toLowerCase() === 'inner wear' ||
-        filters.subcategory?.toLowerCase() === 'innerwear'
+      const womenMatch = raw.match(/(?:^|\/|#\/)women\/([^?#\s]+)/i);
+      const urlSubPath = womenMatch && womenMatch[1] ? womenMatch[1].trim() : null;
+      const urlSegments = urlSubPath ? urlSubPath.split('/').filter(Boolean) : [];
+      const firstSeg = urlSegments[0] || null;
+      const secondSeg = urlSegments[1] || null;
+      const effectiveSub = firstSeg || filters.subcategory?.toLowerCase().trim() || null;
+
+      if (!effectiveSub) {
+        setWomenCategoryFilter(null);
+        setBottomSubcategoryFilter(null);
+      } else if (
+        effectiveSub === 'inner-wear' ||
+        effectiveSub === 'innerwear' ||
+        effectiveSub === 'inner wear'
       ) {
         setWomenCategoryFilter('inner-wear');
         setBottomSubcategoryFilter(null);
-      } else if (
-        raw.includes('bottom') ||
-        filters.subcategory?.toLowerCase() === 'bottom' ||
-        filters.subcategory?.toLowerCase() === 'bottoms'
-      ) {
+      } else if (effectiveSub === 'bottom' || effectiveSub === 'bottoms') {
         setWomenCategoryFilter('bottom');
-        if (raw.includes('trousers') || raw.includes('trouser')) {
+        if (secondSeg?.includes('trouser')) {
           setBottomSubcategoryFilter('trousers');
-        } else if (raw.includes('jeans') || raw.includes('jean')) {
+        } else if (secondSeg?.includes('jean')) {
           setBottomSubcategoryFilter('jeans');
-        } else if (raw.includes('palazzos') || raw.includes('palazzo')) {
+        } else if (secondSeg?.includes('palazzo')) {
           setBottomSubcategoryFilter('palazzos');
-        } else if (raw.includes('leggings') || raw.includes('legging')) {
+        } else if (secondSeg?.includes('legging')) {
           setBottomSubcategoryFilter('leggings');
+        } else {
+          setBottomSubcategoryFilter(null);
         }
-      } else if (filters.subcategory) {
+      } else {
         const match = WOMEN_CATEGORIES.find(
           (c) =>
-            c.id === filters.subcategory ||
-            c.name.toLowerCase() === filters.subcategory?.toLowerCase() ||
-            (c.id === 'kurtas-and-kurtis' && (filters.subcategory === 'eastern-pret' || filters.subcategory?.toLowerCase().includes('kurti') || filters.subcategory?.toLowerCase().includes('kurta'))) ||
-            (c.id === 'cord-set' && (filters.subcategory === 'co-ord-sets' || filters.subcategory?.toLowerCase().includes('co-ord'))) ||
-            (c.id === 'inner-wear' && (filters.subcategory === 'innerwear' || filters.subcategory?.toLowerCase().includes('inner')))
+            c.id === effectiveSub ||
+            c.name.toLowerCase() === effectiveSub ||
+            c.name.toLowerCase().replace(/\s+/g, '-') === effectiveSub ||
+            (c.id === 'kurtas-and-kurtis' && (effectiveSub === 'eastern-pret' || effectiveSub.includes('kurti') || effectiveSub.includes('kurta'))) ||
+            (c.id === 'cord-set' && (effectiveSub === 'co-ord-sets' || effectiveSub.includes('co-ord') || effectiveSub.includes('cord'))) ||
+            (c.id === 'inner-wear' && (effectiveSub === 'innerwear' || effectiveSub.includes('inner')))
         );
         if (match) {
           setWomenCategoryFilter(match.id);
           if (match.id !== 'bottom') {
             setBottomSubcategoryFilter(null);
           }
+        } else {
+          setWomenCategoryFilter(null);
+          setBottomSubcategoryFilter(null);
         }
       }
     }
-  }, [activeCategory, filters.subcategory]);
+  }, [activeCategory, filters.subcategory, urlVersion]);
 
   const handleSelectWomenCategory = (catId: string) => {
     const nextVal = womenCategoryFilter === catId ? null : catId;
@@ -390,9 +468,9 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
     const catObj = WOMEN_CATEGORIES.find((c) => c.id === nextVal);
     setFilters((prev) => ({ ...prev, subcategory: catObj ? catObj.name : null, fabric: null }));
     if (nextVal) {
-      window.history.replaceState(null, '', `#/women/${nextVal}`);
+      pushHashUrl(`#/women/${nextVal}`);
     } else {
-      window.history.replaceState(null, '', '#/women');
+      pushHashUrl('#/women');
     }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -401,9 +479,9 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
     const nextVal = bottomSubcategoryFilter === subId ? null : subId;
     setBottomSubcategoryFilter(nextVal);
     if (nextVal) {
-      window.history.replaceState(null, '', `#/women/bottom/${nextVal}`);
+      pushHashUrl(`#/women/bottom/${nextVal}`);
     } else {
-      window.history.replaceState(null, '', '#/women/bottom');
+      pushHashUrl('#/women/bottom');
     }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -412,19 +490,22 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
     setWomenCategoryFilter(null);
     setBottomSubcategoryFilter(null);
     setFilters((prev) => ({ ...prev, subcategory: null, fabric: null }));
-    window.history.replaceState(null, '', '#/women');
+    pushHashUrl('#/women');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleSelectWesternCategory = (categoryName: string) => {
     setWesternCategoryFilter(categoryName);
     setFilters((prev) => ({ ...prev, subcategory: categoryName }));
+    const slug = encodeURIComponent(categoryName.toLowerCase());
+    pushHashUrl(`#/western-wear/${slug}`);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleClearWesternCategory = () => {
     setWesternCategoryFilter(null);
     setFilters((prev) => ({ ...prev, subcategory: null }));
+    pushHashUrl('#/western-wear');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -435,39 +516,45 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
     }
     setMenCategoryFilter(categoryName);
     setFilters((prev) => ({ ...prev, subcategory: categoryName }));
+    const slug = encodeURIComponent(categoryName.toLowerCase().replace(/\s+/g, '-'));
+    pushHashUrl(`#/men/${slug}`);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleClearMenCategory = () => {
     setMenCategoryFilter(null);
     setFilters((prev) => ({ ...prev, subcategory: null }));
+    pushHashUrl('#/men');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleSelectKidsCategory = (categoryName: string) => {
     setKidsCategoryFilter(categoryName);
     setFilters((prev) => ({ ...prev, subcategory: categoryName }));
+    const slug = encodeURIComponent(categoryName.toLowerCase().replace(/\s+/g, '-'));
+    pushHashUrl(`#/kids/${slug}`);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleClearKidsCategory = () => {
     setKidsCategoryFilter(null);
     setFilters((prev) => ({ ...prev, subcategory: null }));
+    pushHashUrl('#/kids');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleSelectHairCareCategory = (categoryName: string) => {
     setHairCareCategoryFilter(categoryName);
     setFilters((prev) => ({ ...prev, subcategory: categoryName }));
-    const slug = categoryName.toLowerCase().replace(/\s+/g, '-');
-    window.history.replaceState(null, '', `#/hair-care/${slug}`);
+    const slug = encodeURIComponent(categoryName.toLowerCase().replace(/\s+/g, '-'));
+    pushHashUrl(`#/hair-care/${slug}`);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleClearHairCareCategory = () => {
     setHairCareCategoryFilter(null);
     setFilters((prev) => ({ ...prev, subcategory: null }));
-    window.history.replaceState(null, '', '#/hair-care');
+    pushHashUrl('#/hair-care');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -475,11 +562,11 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
     setAccessoryCategoryFilter(categoryName);
     setFilters((prev) => ({ ...prev, subcategory: categoryName }));
     setAccessoryGenderFilter(gender);
-    const slug = categoryName.toLowerCase().replace(/\s+/g, '-');
+    const slug = encodeURIComponent(categoryName.toLowerCase().replace(/\s+/g, '-'));
     if (gender) {
-      window.history.replaceState(null, '', `#/accessories/${slug}/${gender}`);
+      pushHashUrl(`#/accessories/${slug}/${gender}`);
     } else {
-      window.history.replaceState(null, '', `#/accessories/${slug}`);
+      pushHashUrl(`#/accessories/${slug}`);
     }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -488,24 +575,24 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
     setAccessoryCategoryFilter(null);
     setAccessoryGenderFilter(null);
     setFilters((prev) => ({ ...prev, subcategory: null }));
-    window.history.replaceState(null, '', '#/accessories');
+    pushHashUrl('#/accessories');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleSelectAccessoryGender = (gender: 'men' | 'women' | null) => {
     setAccessoryGenderFilter(gender);
-    const catSlug = accessoryCategoryFilter ? accessoryCategoryFilter.toLowerCase().replace(/\s+/g, '-') : '';
+    const catSlug = accessoryCategoryFilter ? encodeURIComponent(accessoryCategoryFilter.toLowerCase().replace(/\s+/g, '-')) : '';
     if (catSlug) {
       if (gender) {
-        window.history.replaceState(null, '', `#/accessories/${catSlug}/${gender}`);
+        pushHashUrl(`#/accessories/${catSlug}/${gender}`);
       } else {
-        window.history.replaceState(null, '', `#/accessories/${catSlug}`);
+        pushHashUrl(`#/accessories/${catSlug}`);
       }
     } else {
       if (gender) {
-        window.history.replaceState(null, '', `#/accessories/all/${gender}`);
+        pushHashUrl(`#/accessories/all/${gender}`);
       } else {
-        window.history.replaceState(null, '', '#/accessories');
+        pushHashUrl('#/accessories');
       }
     }
   };
@@ -771,24 +858,24 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
         // Main Hair Care page strictly shows NO products
         return false;
       }
-      const targetName = hairCareCategoryFilter.trim().toLowerCase();
-      const pSub = (p.subcategory || '').trim().toLowerCase();
-      if (pSub !== targetName) {
+      if (!matchHairCareSubcategory(p.subcategory, hairCareCategoryFilter)) {
         return false;
       }
     }
 
     // Accessories Category Filter & Gender Sub-Category Filter (Jewelry, Watches, Bags, Belts, Wallets, Sunglasses, Ties & Cufflinks, Shawls & Stoles, Fragrance, Shoes)
-    // Products are strictly displayed only after user selects an accessory sub-category AND selects Men or Women
     if (activeCategory === 'accessories') {
-      if (!accessoryCategoryFilter || !accessoryGenderFilter) {
+      if (!accessoryCategoryFilter) {
         return false;
       }
       if (!matchAccessorySubcategory(p.subcategory, accessoryCategoryFilter)) {
         return false;
       }
-      if (p.gender?.toLowerCase() !== accessoryGenderFilter.toLowerCase()) {
-        return false;
+      if (accessoryGenderFilter) {
+        const resolvedGender = getProductGender(p);
+        if (resolvedGender !== accessoryGenderFilter && resolvedGender !== 'unisex') {
+          return false;
+        }
       }
     }
 
@@ -1885,6 +1972,30 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
                             </div>
                           </div>
 
+                          {/* PURCHASABLE HAIR CARE PRODUCTS (Buy Now & Add to Cart on real products only — never on cover images, gallery photos, or videos) */}
+                          {sortedProducts.length > 0 && (
+                            <div className="p-5 sm:p-7 bg-white rounded-2xl border border-stone-200 shadow-xs">
+                              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-5 pb-3 border-b border-stone-100">
+                                <div>
+                                  <span className="text-[10px] uppercase tracking-[0.25em] text-[#B91C1C] font-semibold block mb-1">
+                                    Shop {hairCareCategoryFilter}
+                                  </span>
+                                  <h2 className="font-serif text-xl sm:text-2xl text-stone-900 font-bold">
+                                    Available {hairCareCategoryFilter} Products
+                                  </h2>
+                                </div>
+                                <span className="text-xs font-mono font-semibold px-3 py-1 rounded-full bg-stone-100 text-stone-700 border border-stone-200 w-fit">
+                                  {sortedProducts.length} {sortedProducts.length === 1 ? 'Product' : 'Products'}
+                                </span>
+                              </div>
+                              <div className="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-5">
+                                {sortedProducts.map((product) => (
+                                  <ProductCard key={product.id} product={product} />
+                                ))}
+                              </div>
+                            </div>
+                          )}
+
                           {/* 1. UP TO 20 PHOTOS GALLERY (FOR THIS SPECIFIC CATEGORY) */}
                           <div className="p-5 sm:p-7 bg-white rounded-2xl border border-stone-200 shadow-xs">
                             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-5 pb-3 border-b border-stone-100">
@@ -2535,12 +2646,12 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
         </div>
       </div>
 
-      {/* Main Filter & Grid Container - Strictly hidden on main Men's, Western Wear, Kids, and Accessories landing pages, and completely excluded for Hair Care (herbal-oil) subcategory pages so only heading, photos, and video reels appear */}
+      {/* Main Filter & Grid Container - Hidden on top-level landing hubs until a subcategory is selected (Hair Care renders its purchasable product grid inside its dedicated subcategory layout above) */}
       {!(activeCategory === 'men' && !menCategoryFilter) &&
         !(activeCategory === 'western-wear' && !westernCategoryFilter) &&
         !(activeCategory === 'kids' && !kidsCategoryFilter) &&
         activeCategory !== 'herbal-oil' &&
-        !(activeCategory === 'accessories' && (!accessoryCategoryFilter || !accessoryGenderFilter)) && (
+        !(activeCategory === 'accessories' && !accessoryCategoryFilter) && (
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-8">
           {/* Top Control Bar: Active filters, result count & Sorting */}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-6 border-b border-[#211C1D]/10 gap-4">

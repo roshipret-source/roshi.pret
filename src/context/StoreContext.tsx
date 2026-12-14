@@ -48,6 +48,7 @@ import {
 import { DEFAULT_SALE_BANNERS, DEFAULT_SALE_SETTINGS } from '../data/saleData';
 import { DEFAULT_MEN_CATEGORY_VISUALS } from '../data/menCategories';
 import { DEFAULT_STORE_CATEGORIES } from '../data/storeCategories';
+import { sanitizeSocialLinks } from '../utils/social';
 import { DEFAULT_SIZE_CHARTS } from '../data/defaultSizeCharts';
 import { DEFAULT_CUSTOMIZED_ORDERS } from '../data/defaultCustomizedOrders';
 import { HairCareCategoryItem, DEFAULT_HAIR_CARE_CATEGORY_ITEMS } from '../data/hairCareCategories';
@@ -434,6 +435,15 @@ export const getInitialNavState = (): {
   const raw = (window.location.pathname || '') + (window.location.hash || '');
   const lower = raw.toLowerCase();
 
+  const safeDecode = (val: string | undefined | null): string | null => {
+    if (!val) return null;
+    try {
+      return decodeURIComponent(val);
+    } catch {
+      return val;
+    }
+  };
+
   // Standalone pages
   if (lower.includes('/sale') || lower.includes('#/sale') || lower.includes('#sale')) {
     return { view: 'sale', category: 'all', subcategory: null };
@@ -478,7 +488,22 @@ export const getInitialNavState = (): {
   if (lower.includes('/collections') || lower.includes('#/collections') || lower.includes('#collections')) {
     return { view: 'collections', category: 'all', subcategory: null };
   }
-  if (lower.includes('/about') || lower.includes('#about')) {
+  if (lower.includes('/shipping-policy') || lower.includes('#shipping-policy') || lower.includes('/shipping-and-delivery')) {
+    return { view: 'shipping-policy', category: 'all', subcategory: null };
+  }
+  if (lower.includes('/return-policy') || lower.includes('#return-policy') || lower.includes('/returns-and-exchanges') || lower.includes('/returns')) {
+    return { view: 'return-policy', category: 'all', subcategory: null };
+  }
+  if (lower.includes('/faq') || lower.includes('#faq')) {
+    return { view: 'faq', category: 'all', subcategory: null };
+  }
+  if (lower.includes('/privacy-policy') || lower.includes('#privacy-policy') || lower.includes('/privacy')) {
+    return { view: 'privacy-policy', category: 'all', subcategory: null };
+  }
+  if (lower.includes('/terms') || lower.includes('#terms')) {
+    return { view: 'terms', category: 'all', subcategory: null };
+  }
+  if (lower.includes('/about') || lower.includes('#about') || lower.includes('/our-story') || lower.includes('#our-story')) {
     return { view: 'about', category: 'all', subcategory: null };
   }
   if (lower.includes('/contact') || lower.includes('#contact')) {
@@ -487,9 +512,9 @@ export const getInitialNavState = (): {
 
   // 1. Accessories category or subcategory (checked first before men/women sub-genders)
   if (lower.includes('/accessories') || lower.includes('#/accessories') || lower.includes('#accessories')) {
-    const matchAccessories = lower.match(/(?:\/|#\/)accessories\/([a-z0-9-]+)/);
-    const slug = matchAccessories && matchAccessories[1] ? matchAccessories[1] : null;
-    return { view: 'accessories', category: 'accessories', subcategory: slug };
+    const matchAccessories = raw.match(/(?:\/|#\/)accessories\/([^/?#]+)/i);
+    const slug = safeDecode(matchAccessories && matchAccessories[1] ? matchAccessories[1] : null);
+    return { view: 'accessories', category: 'accessories', subcategory: slug && slug.toLowerCase() !== 'all' ? slug : null };
   }
 
   // 2. Hair care category or subcategory
@@ -501,15 +526,15 @@ export const getInitialNavState = (): {
     lower.includes('/hair-care') ||
     lower.includes('#/hair-care')
   ) {
-    const matchHairCare = lower.match(/(?:\/|#\/)(?:hair-care|herbal-oil|haircare)\/([a-z0-9-]+)/);
-    const slug = matchHairCare && matchHairCare[1] ? matchHairCare[1] : null;
+    const matchHairCare = raw.match(/(?:\/|#\/)(?:hair-care|herbal-oil|haircare)\/([^/?#]+)/i);
+    const slug = safeDecode(matchHairCare && matchHairCare[1] ? matchHairCare[1] : null);
     return { view: 'herbal-oil', category: 'herbal-oil', subcategory: slug };
   }
 
   // 3. Kids category or subcategory
   if (lower.includes('/kids') || lower.includes('#/kids') || lower.includes('#kids')) {
-    const matchKids = lower.match(/(?:\/|#\/)kids\/([a-z0-9-]+)/);
-    const slug = matchKids && matchKids[1] ? matchKids[1] : null;
+    const matchKids = raw.match(/(?:\/|#\/)kids\/([^/?#]+)/i);
+    const slug = safeDecode(matchKids && matchKids[1] ? matchKids[1] : null);
     return { view: 'kids', category: 'kids', subcategory: slug };
   }
 
@@ -521,22 +546,22 @@ export const getInitialNavState = (): {
     lower.includes('/western') ||
     lower.includes('#western')
   ) {
-    const matchWestern = lower.match(/(?:\/|#\/)(?:western-wear|western)\/([a-z0-9-]+)/);
-    const slug = matchWestern && matchWestern[1] ? matchWestern[1] : null;
+    const matchWestern = raw.match(/(?:\/|#\/)(?:western-wear|western)\/([^/?#]+)/i);
+    const slug = safeDecode(matchWestern && matchWestern[1] ? matchWestern[1] : null);
     return { view: 'western-wear', category: 'western-wear', subcategory: slug };
   }
 
   // 4. Women category or subcategory (exclude accessories)
   if (!lower.includes('accessories') && (lower.includes('/women') || lower.includes('#/women') || lower.includes('#women'))) {
-    const matchWomen = lower.match(/(?:\/|#\/)women\/([a-z0-9-]+)/);
-    const slug = matchWomen && matchWomen[1] ? matchWomen[1] : null;
+    const matchWomen = raw.match(/(?:\/|#\/)women\/([^/?#]+)/i);
+    const slug = safeDecode(matchWomen && matchWomen[1] ? matchWomen[1] : null);
     return { view: 'women', category: 'women', subcategory: slug };
   }
 
   // 5. Men category or subcategory (exclude accessories and women)
   if (!lower.includes('accessories') && !lower.includes('women') && (lower.includes('/men') || lower.includes('#/men') || lower.includes('#men'))) {
-    const matchMen = lower.match(/(?:\/|#\/)men\/([a-z0-9-]+)/);
-    const slug = matchMen && matchMen[1] ? matchMen[1] : null;
+    const matchMen = raw.match(/(?:\/|#\/)men\/([^/?#]+)/i);
+    const slug = safeDecode(matchMen && matchMen[1] ? matchMen[1] : null);
     return { view: 'men', category: 'men', subcategory: slug };
   }
 
@@ -788,10 +813,10 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
               const merged = {
                 ...prev,
                 ...serverState.storeSettings,
-                socialLinks: {
+                socialLinks: sanitizeSocialLinks({
                   ...(prev.socialLinks || {}),
                   ...(serverState.storeSettings.socialLinks || {}),
-                },
+                }),
               };
               if (!merged.collectionsBannerImage || merged.collectionsBannerImage.includes('unsplash.com')) {
                 merged.collectionsBannerImage = INITIAL_STORE_SETTINGS.collectionsBannerImage;
@@ -1199,26 +1224,10 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       const saved = localStorage.getItem('roshis_settings_v2');
       if (saved) {
         const parsed = JSON.parse(saved);
-        const socialLinks = {
+        const socialLinks = sanitizeSocialLinks({
           ...INITIAL_STORE_SETTINGS.socialLinks,
           ...(parsed.socialLinks || {}),
-        };
-        // Migrate legacy placeholders to official accounts if they still contain the old placeholder domain
-        if (!socialLinks.instagram || socialLinks.instagram.includes('roshis.pk')) {
-          socialLinks.instagram = INITIAL_STORE_SETTINGS.socialLinks?.instagram;
-        }
-        if (!socialLinks.facebook || socialLinks.facebook.includes('roshis.pk') || socialLinks.facebook.includes('roshispret') || socialLinks.facebook.includes('facebook.com/roshi.pret') || socialLinks.facebook === 'roshi.pret') {
-          socialLinks.facebook = INITIAL_STORE_SETTINGS.socialLinks?.facebook;
-        }
-        if (!socialLinks.tiktok || socialLinks.tiktok.includes('roshis.pk')) {
-          socialLinks.tiktok = INITIAL_STORE_SETTINGS.socialLinks?.tiktok;
-        }
-        if (!socialLinks.pinterest || socialLinks.pinterest.includes('roshis.pk') || socialLinks.pinterest === 'https://www.pinterest.com/roshis') {
-          socialLinks.pinterest = INITIAL_STORE_SETTINGS.socialLinks?.pinterest;
-        }
-        if (!socialLinks.youtube || socialLinks.youtube.includes('roshis.pk') || socialLinks.youtube === 'https://www.youtube.com/@roshis') {
-          socialLinks.youtube = INITIAL_STORE_SETTINGS.socialLinks?.youtube;
-        }
+        });
 
         const res = {
           ...INITIAL_STORE_SETTINGS,
@@ -1804,16 +1813,26 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     }
   });
 
-  // Listen to popstate / hashchange for browser navigation
+  // Listen to popstate / hashchange for browser navigation (mobile back swipe & desktop Back/Forward)
   useEffect(() => {
     const handleUrlChange = () => {
       const nav = getInitialNavState();
       setActiveView(nav.view);
       try {
         const hash = window.location.hash || '';
-        const match = hash.match(/(?:#\/?product\/|product=)([^&/?#]+)/i);
-        if (match && match[1]) {
-          setSelectedProductId(decodeURIComponent(match[1]));
+        const pathname = window.location.pathname || '';
+        const combined = `${pathname}${hash}`;
+        if (nav.view === 'product-detail') {
+          const match = combined.match(/(?:\/product\/|product=)([^&/?#]+)/i);
+          if (match && match[1]) {
+            setSelectedProductId(decodeURIComponent(match[1]));
+          }
+        } else {
+          setSelectedProductId(null);
+        }
+        if (nav.view === 'order-tracking') {
+          const trackMatch = combined.match(/(?:\/track\/|order-tracking\?(?:id|orderId)=)([^&?#]+)/i);
+          setTrackingOrderId(trackMatch && trackMatch[1] ? decodeURIComponent(trackMatch[1]) : null);
         }
       } catch {
         // Ignore
@@ -3042,61 +3061,54 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     }
     setActiveView(view);
 
-    // Sync URL hash
+    // Sync URL hash cleanly without pushing duplicate identical history entries
     try {
+      let targetHash = `#/${view}`;
       if (view === 'women') {
-        if (subcategoryFilter?.toLowerCase() === 'innerwear') {
-          window.history.pushState(null, '', '#/women/innerwear');
+        if (subcategoryFilter?.toLowerCase() === 'innerwear' || subcategoryFilter?.toLowerCase() === 'inner-wear') {
+          targetHash = '#/women/inner-wear';
         } else if (subcategoryFilter) {
-          window.history.pushState(null, '', `#/women/${encodeURIComponent(subcategoryFilter.toLowerCase())}`);
+          targetHash = `#/women/${encodeURIComponent(subcategoryFilter.toLowerCase())}`;
         } else {
-          window.history.pushState(null, '', '#/women');
+          targetHash = '#/women';
         }
       } else if (view === 'western-wear') {
-        if (subcategoryFilter) {
-          window.history.pushState(null, '', `#/western-wear/${encodeURIComponent(subcategoryFilter.toLowerCase())}`);
-        } else {
-          window.history.pushState(null, '', '#/western-wear');
-        }
+        targetHash = subcategoryFilter
+          ? `#/western-wear/${encodeURIComponent(subcategoryFilter.toLowerCase())}`
+          : '#/western-wear';
       } else if (view === 'men') {
-        if (subcategoryFilter) {
-          window.history.pushState(null, '', `#/men/${encodeURIComponent(subcategoryFilter.toLowerCase())}`);
-        } else {
-          window.history.pushState(null, '', '#/men');
-        }
+        targetHash = subcategoryFilter
+          ? `#/men/${encodeURIComponent(subcategoryFilter.toLowerCase())}`
+          : '#/men';
       } else if (view === 'kids') {
-        if (subcategoryFilter) {
-          window.history.pushState(null, '', `#/kids/${encodeURIComponent(subcategoryFilter.toLowerCase())}`);
-        } else {
-          window.history.pushState(null, '', '#/kids');
-        }
+        targetHash = subcategoryFilter
+          ? `#/kids/${encodeURIComponent(subcategoryFilter.toLowerCase())}`
+          : '#/kids';
       } else if (view === 'herbal-oil') {
-        if (subcategoryFilter) {
-          window.history.pushState(null, '', `#/hair-care/${encodeURIComponent(subcategoryFilter.toLowerCase())}`);
-        } else {
-          window.history.pushState(null, '', '#/hair-care');
-        }
+        targetHash = subcategoryFilter
+          ? `#/hair-care/${encodeURIComponent(subcategoryFilter.toLowerCase().replace(/\s+/g, '-'))}`
+          : '#/hair-care';
       } else if (view === 'accessories') {
-        if (subcategoryFilter) {
-          window.history.pushState(null, '', `#/accessories/${encodeURIComponent(subcategoryFilter.toLowerCase())}`);
-        } else {
-          window.history.pushState(null, '', '#/accessories');
-        }
+        targetHash = subcategoryFilter
+          ? `#/accessories/${encodeURIComponent(subcategoryFilter.toLowerCase().replace(/\s+/g, '-'))}`
+          : '#/accessories';
       } else if (view === 'sale') {
-        window.history.pushState(null, '', '#/sale');
+        targetHash = '#/sale';
       } else if (view === 'order-tracking') {
         if (productId) {
           setTrackingOrderId(productId);
-          window.history.pushState(null, '', `#/order-tracking?orderId=${encodeURIComponent(productId)}`);
+          targetHash = `#/order-tracking?orderId=${encodeURIComponent(productId)}`;
         } else {
-          window.history.pushState(null, '', '#/order-tracking');
+          targetHash = '#/order-tracking';
         }
       } else if (view === 'home') {
-        window.history.pushState(null, '', '#/');
+        targetHash = '#/';
       } else if (productId) {
-        window.history.pushState(null, '', `#/product/${productId}`);
-      } else {
-        window.history.pushState(null, '', `#/${view}`);
+        targetHash = `#/product/${encodeURIComponent(productId)}`;
+      }
+
+      if (window.location.hash !== targetHash) {
+        window.history.pushState(null, '', targetHash);
       }
     } catch {
       // Ignore if iframe history manipulation is restricted

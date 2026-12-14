@@ -61,72 +61,128 @@ export const OFFICIAL_SOCIAL_CONFIGS: Record<SocialPlatformKey, SocialPlatformCo
 
 /**
  * Normalizes a social media URL or username/handle into a valid external URL.
- * If raw is already an absolute URL (starts with http/https), it is used directly.
- * If raw is a handle or name, it constructs the official profile URL.
+ * Always falls back to ROSHI'S verified official profiles if blank, malformed, or legacy placeholder.
  */
 export function formatSocialUrl(
   platform: SocialPlatformKey,
   rawInput?: string
 ): string {
+  const defaultUrl = OFFICIAL_SOCIAL_CONFIGS[platform].defaultUrl;
   if (!rawInput || !rawInput.trim()) {
-    return OFFICIAL_SOCIAL_CONFIGS[platform].defaultUrl;
+    return defaultUrl;
   }
 
-  const trimmed = rawInput.trim();
+  let trimmed = rawInput.trim();
+  const lower = trimmed.toLowerCase();
 
-  // If already an absolute URL, return as-is
+  // Reject unsafe URL schemes
+  if (/^(javascript|data|vbscript):/i.test(trimmed)) {
+    return defaultUrl;
+  }
+
+  // Catch legacy/stale placeholder domains or broken handles before returning
+  if (lower.includes('roshis.pk') || lower === '#' || lower === 'none' || lower === 'n/a') {
+    return defaultUrl;
+  }
+
+  // Prepend https:// if user entered a domain without protocol (e.g. www.instagram.com/roshi.pret)
+  if (
+    !/^https?:\/\//i.test(trimmed) &&
+    /^(www\.)?(instagram\.com|facebook\.com|fb\.com|tiktok\.com|pinterest\.com|pin\.it|youtube\.com|youtu\.be)\//i.test(trimmed)
+  ) {
+    trimmed = `https://${trimmed}`;
+  }
+
+  const normalizedLower = trimmed.toLowerCase();
+
+  // Handle absolute http(s) URLs with legacy-link upgrades
   if (/^https?:\/\//i.test(trimmed)) {
     if (
       platform === 'facebook' &&
-      (trimmed === 'https://www.facebook.com/roshi.pret' ||
-        trimmed === 'https://facebook.com/roshi.pret' ||
-        trimmed === 'http://www.facebook.com/roshi.pret' ||
-        trimmed.includes('facebook.com/roshispret'))
+      (normalizedLower === 'https://www.facebook.com/roshi.pret' ||
+        normalizedLower === 'https://facebook.com/roshi.pret' ||
+        normalizedLower === 'http://www.facebook.com/roshi.pret' ||
+        normalizedLower.includes('facebook.com/roshispret'))
     ) {
-      return 'https://www.facebook.com/photo?fbid=122098564743505129&set=a.122098564899505129';
+      return defaultUrl;
+    }
+    if (
+      platform === 'pinterest' &&
+      (normalizedLower === 'https://www.pinterest.com/roshis' ||
+        normalizedLower === 'https://pinterest.com/roshis' ||
+        normalizedLower === 'http://www.pinterest.com/roshis')
+    ) {
+      return defaultUrl;
+    }
+    if (
+      platform === 'youtube' &&
+      (normalizedLower === 'https://www.youtube.com/@roshis' ||
+        normalizedLower === 'https://youtube.com/@roshis' ||
+        normalizedLower === 'https://www.youtube.com/roshis')
+    ) {
+      return defaultUrl;
     }
     return trimmed;
   }
 
   if (platform === 'instagram') {
-    const clean = trimmed.replace(/^@+/, '').replace(/\s+/g, '');
+    const clean = trimmed.replace(/^@+/, '').replace(/^\/+/, '').replace(/\s+/g, '');
+    if (!clean || clean.toLowerCase() === 'roshis') return defaultUrl;
     return `https://www.instagram.com/${clean}`;
   }
 
   if (platform === 'tiktok') {
-    const clean = trimmed.replace(/^@+/, '').replace(/\s+/g, '');
+    const clean = trimmed.replace(/^@+/, '').replace(/^\/+/, '').replace(/\s+/g, '');
+    if (!clean || clean.toLowerCase() === 'roshis') return defaultUrl;
     return `https://www.tiktok.com/@${clean}`;
   }
 
   if (platform === 'facebook') {
     const clean = trimmed.replace(/^@+/, '').replace(/^\/+/, '').trim();
     if (
+      !clean ||
       clean.toLowerCase() === 'roshi.pret' ||
       clean.toLowerCase() === "roshi's pret" ||
-      clean.toLowerCase() === 'roshispret'
+      clean.toLowerCase() === 'roshispret' ||
+      clean.toLowerCase() === 'roshis'
     ) {
-      return 'https://www.facebook.com/photo?fbid=122098564743505129&set=a.122098564899505129';
+      return defaultUrl;
     }
     return `https://www.facebook.com/${clean}`;
   }
 
   if (platform === 'pinterest') {
     const clean = trimmed.replace(/^@+/, '').replace(/^\/+/, '').trim();
-    if (clean.toLowerCase() === 'roshis' || clean === 'https://www.pinterest.com/roshis') {
-      return 'https://www.pinterest.com/Roshi4305';
+    if (!clean || clean.toLowerCase() === 'roshis') {
+      return defaultUrl;
     }
     return `https://www.pinterest.com/${clean}`;
   }
 
   if (platform === 'youtube') {
     const clean = trimmed.replace(/^@+/, '').replace(/^\/+/, '').trim();
-    if (clean.toLowerCase() === 'roshis' || clean === 'https://www.youtube.com/@roshis') {
-      return 'https://www.youtube.com/@RoshisPret';
+    if (!clean || clean.toLowerCase() === 'roshis') {
+      return defaultUrl;
     }
     return `https://www.youtube.com/@${clean}`;
   }
 
-  return trimmed;
+  return defaultUrl;
+}
+
+/**
+ * Sanitizes an entire socialLinks settings map so every official platform always has a valid URL.
+ */
+export function sanitizeSocialLinks(
+  raw?: Partial<Record<SocialPlatformKey, string>> | null
+): Record<SocialPlatformKey, string> {
+  return {
+    instagram: formatSocialUrl('instagram', raw?.instagram),
+    facebook: formatSocialUrl('facebook', raw?.facebook),
+    tiktok: formatSocialUrl('tiktok', raw?.tiktok),
+    pinterest: formatSocialUrl('pinterest', raw?.pinterest),
+    youtube: formatSocialUrl('youtube', raw?.youtube),
+  };
 }
 
 /**

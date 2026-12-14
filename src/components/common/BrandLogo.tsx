@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useStore } from '../../context/StoreContext';
 
 interface BrandLogoProps {
@@ -29,9 +29,16 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
     storeTagline = undefined;
   }
 
-  const effectiveLogo = customLogoUrl || storeLogoUrl;
+  const effectiveLogo =
+    customLogoUrl ||
+    storeLogoUrl ||
+    '/uploads/1792342826329_5is5o_WhatsApp_Image_2026-09-30_at_8.jpeg';
   const effectiveTagline = tagline || storeTagline || 'READY TO WEAR';
   const [imageError, setImageError] = useState(false);
+
+  useEffect(() => {
+    setImageError(false);
+  }, [effectiveLogo]);
 
   const isDark = theme === 'dark';
   const textColor = isDark ? '#FCFAF7' : '#211C1D';

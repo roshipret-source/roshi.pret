@@ -117,6 +117,8 @@ export const INITIAL_STORE_SETTINGS: StoreSettings = {
   newArrivalsBannerImage: '/uploads/roshi_new_arrivals_main_1794330239009.jpg',
   collectionsBannerImage: '/uploads/roshi_explore_collection_1794330197479.jpg',
   bestsellersBannerImage: '/uploads/roshi_bestseller_main_1794330217896.jpg',
+  customBrandLogoUrl: '/uploads/1792342826329_5is5o_WhatsApp_Image_2026-09-30_at_8.jpeg',
+  customBrandLogoHeight: 44,
 };
 
 export const INITIAL_COLLECTIONS: CollectionItem[] = [

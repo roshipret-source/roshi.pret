@@ -17,6 +17,7 @@ import { ProductCompareBar } from './components/common/ProductCompareBar';
 import { ProductCompareModal } from './components/common/ProductCompareModal';
 import { LiveSupportChatWidget } from './components/common/LiveSupportChatWidget';
 import { BackToTopButton } from './components/common/BackToTopButton';
+import { ExitConfirmationGuard } from './components/common/ExitConfirmationGuard';
 
 // Home Sections
 import { HomepageTopBanner } from './components/home/HomepageTopBanner';
@@ -45,6 +46,7 @@ import { AdminSetupView } from './components/admin/AdminSetupView';
 import { AdminAuthProvider, useAdminAuth } from './context/AdminAuthContext';
 import { AboutView } from './components/static/AboutView';
 import { ContactView } from './components/static/ContactView';
+import { PolicyFaqView } from './components/static/PolicyFaqView';
 import { ExploreOurCollectionView } from './components/collections/ExploreOurCollectionView';
 import { NewArrivalsView } from './components/new-arrivals/NewArrivalsView';
 import { BestsellersView } from './components/bestsellers/BestsellersView';
@@ -117,6 +119,11 @@ function AppContent() {
         )}
         {activeView === 'about' && <AboutView />}
         {activeView === 'contact' && <ContactView />}
+        {(activeView === 'shipping-policy' ||
+          activeView === 'return-policy' ||
+          activeView === 'faq' ||
+          activeView === 'privacy-policy' ||
+          activeView === 'terms') && <PolicyFaqView page={activeView} />}
       </main>
 
       {/* Universal Footer */}
@@ -144,6 +151,7 @@ function AppContent() {
         onClose={() => setActiveSimulatedEmail(null)}
         onTrackOrder={(orderId) => navigate('order-tracking', orderId)}
       />
+      <ExitConfirmationGuard />
     </div>
   );
 }

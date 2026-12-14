@@ -696,4 +696,9 @@ export type ActiveView =
   | 'admin'
   | 'about'
   | 'contact'
-  | 'order-tracking';
+  | 'order-tracking'
+  | 'shipping-policy'
+  | 'return-policy'
+  | 'faq'
+  | 'privacy-policy'
+  | 'terms';

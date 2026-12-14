@@ -820,57 +820,87 @@ export async function uploadMediaPermanently(
       optimization: optBundle || undefined,
     });
 
-    const res = await fetch('/api/upload', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        dataUrl: compressedDataUrl,
-        fileName,
-        fileType,
-        entityType: options?.entityType,
-        entityId: options?.entityId,
-        ...(optBundle
-          ? {
-              originalSizeBytes: optBundle.originalSizeBytes,
-              savingsPercent: optBundle.savingsPercent,
-              width: optBundle.width,
-              height: optBundle.height,
-              sourceHash: optBundle.sourceHash,
-            }
-          : {}),
-      }),
-    });
+    try {
+      const res = await fetch('/api/upload', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          dataUrl: compressedDataUrl,
+          fileName,
+          fileType,
+          entityType: options?.entityType,
+          entityId: options?.entityId,
+          ...(optBundle
+            ? {
+                originalSizeBytes: optBundle.originalSizeBytes,
+                savingsPercent: optBundle.savingsPercent,
+                width: optBundle.width,
+                height: optBundle.height,
+                sourceHash: optBundle.sourceHash,
+              }
+            : {}),
+        }),
+      });
 
-    if (!res.ok) {
-      const errData = await res.json().catch(() => ({}));
-      throw new Error(errData.error || `Upload failed (HTTP ${res.status})`);
+      if (res.ok) {
+        const data = await res.json();
+        if (data.url) {
+          if (optBundle) {
+            recordOptimizationSummary(data.url, optBundle);
+            if (optBundle.wasCompressed && originalBackupBlob) {
+              preserveOriginalImageBackup(originalBackupBlob, {
+                fileName: originalDisplayName,
+                sourceHash: optBundle.sourceHash,
+                optimizedUrl: data.url,
+                originalSizeBytes: optBundle.originalSizeBytes,
+                compressedSizeBytes: optBundle.compressedSizeBytes,
+              }).catch(() => {});
+            }
+          }
+          onProgress?.({
+            fileName,
+            percentage: 100,
+            status: optBundle
+              ? `${formatOptimizationNotice(optBundle)} · Saved permanently!`
+              : 'Permanent cloud save complete!',
+            optimization: optBundle || undefined,
+          });
+          return data.url;
+        }
+      }
+    } catch (uploadApiErr) {
+      console.warn('Server /api/upload unavailable (static deployment), using compact WebP cloud fallback:', uploadApiErr);
     }
 
-    const data = await res.json();
-    if (data.url) {
-      if (optBundle) {
-        recordOptimizationSummary(data.url, optBundle);
-        if (optBundle.wasCompressed && originalBackupBlob) {
-          preserveOriginalImageBackup(originalBackupBlob, {
-            fileName: originalDisplayName,
-            sourceHash: optBundle.sourceHash,
-            optimizedUrl: data.url,
-            originalSizeBytes: optBundle.originalSizeBytes,
-            compressedSizeBytes: optBundle.compressedSizeBytes,
-          }).catch(() => {});
+    // Attempt 4 (Static Deployment Fallback e.g. Vercel): Return compact WebP data URL so Firestore store_state/products save persists across refreshes
+    if (!isVideo && isImageFileCandidate(workingFile)) {
+      let compactUrl = compressedDataUrl;
+      if (compactUrl.length > 420_000) {
+        try {
+          const compactBundle = await optimizeImageBeforeUpload(workingFile, {
+            profile: 'category',
+            generateResponsiveVariants: false,
+          });
+          compactUrl = await blobToDataUrl(compactBundle.primary.file);
+        } catch {
+          // Keep existing compressed WebP data URL
         }
+      }
+      if (optBundle) {
+        recordOptimizationSummary(compactUrl, optBundle);
       }
       onProgress?.({
         fileName,
         percentage: 100,
         status: optBundle
-          ? `${formatOptimizationNotice(optBundle)} · Saved permanently!`
-          : 'Permanent cloud save complete!',
+          ? `${formatOptimizationNotice(optBundle)} · Saved to cloud database!`
+          : 'Saved to cloud database!',
         optimization: optBundle || undefined,
       });
-      return data.url;
+      return compactUrl;
     }
-    throw new Error('Server returned empty file URL');
+
+    throw new Error('Media upload service unavailable. Please check Firebase Storage or server connectivity.');
   }
 
   // Case 2: Non-image Data URL (e.g. video data URL)
