@@ -169,14 +169,14 @@ function getUnavailableAuthMessage(quotaExceeded?: boolean): string {
   return 'Your existing Admin account is safely saved, but the authentication database is temporarily unreachable. Please try again in a moment.';
 }
 
-async function resolveAdminAuthState(): Promise<AdminAuthLookupResult> {
+async function resolveAdminAuthState(forceRefresh = false): Promise<AdminAuthLookupResult> {
   const now = Date.now();
-  if (cachedConfirmedAdminAuth && now < cachedConfirmedAdminAuth.expiresAt) {
+  if (!forceRefresh && cachedConfirmedAdminAuth && now < cachedConfirmedAdminAuth.expiresAt) {
     return { status: 'found', admin: cachedConfirmedAdminAuth.data };
   }
 
   // Only treat cached missing as authoritative briefly when Firestore is reachable
-  if (!isFirestoreQuotaActive() && lastConfirmedMissingAt > 0 && now - lastConfirmedMissingAt < ADMIN_AUTH_MISSING_CACHE_TTL_MS) {
+  if (!forceRefresh && !isFirestoreQuotaActive() && lastConfirmedMissingAt > 0 && now - lastConfirmedMissingAt < ADMIN_AUTH_MISSING_CACHE_TTL_MS) {
     return { status: 'missing', admin: null };
   }
 
@@ -250,13 +250,17 @@ async function persistConfirmedAdminAuth(record: AdminAuthRecord): Promise<void>
     isSetupCompleted: true,
     updatedAt: new Date().toISOString(),
   };
+
+  // Persist to Firestore FIRST so every URL/environment stays on the exact same login record.
+  if (isFirestoreQuotaActive()) {
+    throw new Error('QUOTA_EXCEEDED_WRITE');
+  }
+  const db = getDb();
+  await setDoc(doc(db, 'system', 'admin_auth'), cleanRecord, { merge: true });
+
   lastConfirmedMissingAt = 0;
   cachedConfirmedAdminAuth = { data: cleanRecord, expiresAt: Date.now() + ADMIN_AUTH_CACHE_TTL_MS };
   tryMirrorLocalAdminAuth(cleanRecord);
-  if (!isFirestoreQuotaActive()) {
-    const db = getDb();
-    await setDoc(doc(db, 'system', 'admin_auth'), cleanRecord, { merge: true });
-  }
 }
 
 let cachedPendingAdminSetup: { data: PendingAdminRegistration | null; expiresAt: number } | null = null;
@@ -942,11 +946,27 @@ export async function handleAdminAuthAction(
       }
 
       const cleanId = identifier.trim().toLowerCase();
-      const emailMatches = isAuthorizedAdminEmail(admin, cleanId);
-      const usernameMatches = Boolean(admin.username && admin.username.trim().toLowerCase() === cleanId);
-      const passwordMatches = verifyAdminPassword(password, admin.passwordHash, admin.salt);
+      let activeAdmin = admin;
+      const checkMatch = (candidate: AdminAuthRecord) => {
+        const emailMatches = isAuthorizedAdminEmail(candidate, cleanId);
+        const usernameMatches = Boolean(candidate.username && candidate.username.trim().toLowerCase() === cleanId);
+        const passwordMatches = verifyAdminPassword(password, candidate.passwordHash, candidate.salt);
+        return (emailMatches || usernameMatches) && passwordMatches;
+      };
 
-      if ((!emailMatches && !usernameMatches) || !passwordMatches) {
+      let credentialsValid = checkMatch(activeAdmin);
+
+      // If cached credentials didn't match, force-refresh from Firestore once so every URL/instance
+      // always verifies against the single latest saved Admin account before failing.
+      if (!credentialsValid && !isFirestoreQuotaActive()) {
+        const refreshedState = await resolveAdminAuthState(true);
+        if (refreshedState.status === 'found' && refreshedState.admin) {
+          activeAdmin = refreshedState.admin;
+          credentialsValid = checkMatch(activeAdmin);
+        }
+      }
+
+      if (!credentialsValid) {
         const count = (attemptInfo?.count || 0) + 1;
         const lockUntil = count >= LOGIN_MAX_ATTEMPTS ? Date.now() + LOGIN_LOCK_MS : 0;
         loginAttemptTracker.set(clientIp, { count: count >= LOGIN_MAX_ATTEMPTS ? 0 : count, lockUntil });
@@ -960,7 +980,7 @@ export async function handleAdminAuthAction(
 
       loginAttemptTracker.delete(clientIp);
 
-      const { token, maxAgeSeconds } = await createPersistedSession(admin, rememberMe);
+      const { token, maxAgeSeconds } = await createPersistedSession(activeAdmin, rememberMe);
 
       sendJson(
         res,
@@ -969,10 +989,10 @@ export async function handleAdminAuthAction(
           success: true,
           token,
           user: {
-            email: admin.email,
-            username: admin.username,
-            role: admin.role || 'Super Admin',
-            displayName: admin.displayName || admin.username,
+            email: activeAdmin.email,
+            username: activeAdmin.username,
+            role: activeAdmin.role || 'Super Admin',
+            displayName: activeAdmin.displayName || activeAdmin.username,
           },
         },
         buildSessionCookie(token, maxAgeSeconds, secure)
@@ -1299,7 +1319,21 @@ export async function handleAdminAuthAction(
         passwordUpdatedAt: nowIso,
       };
 
-      await persistConfirmedAdminAuth(updatedAdmin);
+      try {
+        await persistConfirmedAdminAuth(updatedAdmin);
+      } catch (saveErr) {
+        const isQuota = saveErr instanceof Error && saveErr.message === 'QUOTA_EXCEEDED_WRITE';
+        if (isQuota || markFirestoreQuotaExceeded(saveErr, 'reset password save')) {
+          sendJson(res, 503, {
+            success: false,
+            verificationUnavailable: true,
+            quotaExceeded: true,
+            error: 'Could not update your password right now because the database quota limit has been reached. Your existing password remains unchanged.',
+          });
+          return;
+        }
+        throw saveErr;
+      }
       resetCodeFallbackStore.set(codeHash, { ...tokenData, used: true });
       if (resetDocRef && !isFirestoreQuotaActive()) {
         try {
@@ -1336,6 +1370,37 @@ export async function handleAdminAuthAction(
       success: false,
       error: message.includes('JSON') || message.includes('payload') ? message : 'An unexpected internal error occurred during authentication.',
     });
+  }
+}
+
+export async function verifyAdminSessionFromRequest(
+  req: AdminApiRequest
+): Promise<AdminSessionRecord | null> {
+  try {
+    const token = extractSessionToken(req);
+    if (!token) return null;
+
+    const method = (req.method || 'GET').toUpperCase();
+    const hasBearer = getHeaderValue(req, 'authorization').startsWith('Bearer ') || Boolean(getHeaderValue(req, 'x-admin-token').trim());
+    if (!hasBearer && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) && !isSameOriginPostAllowed(req)) {
+      return null;
+    }
+
+    const session = await loadPersistedSession(token);
+    if (!session) return null;
+
+    // Verify session was not invalidated by a subsequent password change
+    const authState = await resolveAdminAuthState();
+    if (authState.status === 'found' && authState.admin?.passwordUpdatedAt) {
+      const updatedMs = Date.parse(authState.admin.passwordUpdatedAt);
+      if (!Number.isNaN(updatedMs) && session.createdAt < updatedMs) {
+        return null;
+      }
+    }
+    return session;
+  } catch (err) {
+    console.warn('Admin session verification notice:', err);
+    return null;
   }
 }
 

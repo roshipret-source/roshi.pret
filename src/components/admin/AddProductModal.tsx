@@ -12,8 +12,10 @@ import {
   Barcode,
   Bell,
   AlertTriangle,
+  Loader2,
 } from 'lucide-react';
 import { Product, ProductCategory } from '../../types';
+import type { SaveApiResult } from '../../utils/mediaStorage';
 import { generateProductSku } from '../../utils/skuGenerator';
 import { DeviceMediaUploader } from './DeviceMediaUploader';
 import { APPROVED_WOMEN_CATEGORY_NAMES, normalizeWomenCategoryName } from '../../data/womenCategories';
@@ -29,7 +31,7 @@ import {
 interface AddProductModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSave: (productData: any) => void;
+  onSave: (productData: any) => Promise<SaveApiResult<Product>> | SaveApiResult<Product> | void;
   editingProduct?: Product | null;
 }
 
@@ -76,7 +78,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
 
 interface AddProductModalFormProps {
   onClose: () => void;
-  onSave: (productData: any) => void;
+  onSave: (productData: any) => Promise<SaveApiResult<Product>> | SaveApiResult<Product> | void;
   editingProduct?: Product | null;
 }
 
@@ -177,6 +179,7 @@ const AddProductModalForm: React.FC<AddProductModalFormProps> = ({
 
   // Error validation
   const [error, setError] = useState<string | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
 
   const handleAddImage = (url: string) => {
     if (!url.trim()) return;
@@ -243,8 +246,10 @@ const AddProductModalForm: React.FC<AddProductModalFormProps> = ({
     setTimeout(() => setSkuFeedback(false), 2500);
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSaving) return;
+    setError(null);
     if (!name.trim()) {
       setError('Please enter a product name.');
       return;
@@ -274,6 +279,7 @@ const AddProductModalForm: React.FC<AddProductModalFormProps> = ({
       generateProductSku(name, category, subcategory);
 
     const productPayload = {
+      ...(editingProduct?.id ? { id: editingProduct.id } : {}),
       name: name.trim(),
       slug,
       sku: finalSku,
@@ -311,7 +317,18 @@ const AddProductModalForm: React.FC<AddProductModalFormProps> = ({
       createdAt: editingProduct?.createdAt || new Date().toISOString(),
     };
 
-    onSave(productPayload);
+    setIsSaving(true);
+    try {
+      const res = await onSave(productPayload);
+      if (res && res.ok === false) {
+        setError(res.error || 'Failed to save product to the server database. Please try again.');
+        return;
+      }
+    } catch (err: any) {
+      setError(err?.message || 'Unexpected error while saving product. Please try again.');
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   return (
@@ -860,16 +877,29 @@ const AddProductModalForm: React.FC<AddProductModalFormProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="w-full sm:w-auto py-3 px-5 border border-stone-300 rounded-xl text-sm font-semibold text-stone-700 hover:bg-stone-100 transition-colors"
+              disabled={isSaving}
+              className="w-full sm:w-auto py-3 px-5 border border-stone-300 rounded-xl text-sm font-semibold text-stone-700 hover:bg-stone-100 transition-colors disabled:opacity-50"
             >
               Cancel
             </button>
             <button
               type="submit"
-              className="w-full sm:w-auto py-3 px-7 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-sm font-bold tracking-wide transition-all shadow-md flex items-center justify-center gap-2"
+              disabled={isSaving}
+              className={`w-full sm:w-auto py-3 px-7 text-white rounded-xl text-sm font-bold tracking-wide transition-all shadow-md flex items-center justify-center gap-2 ${
+                isSaving ? 'bg-emerald-500/80 cursor-wait' : 'bg-emerald-600 hover:bg-emerald-700 cursor-pointer'
+              }`}
             >
-              <Check className="w-4 h-4" />
-              <span>{editingProduct ? 'Save Changes' : 'Save Product'}</span>
+              {isSaving ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>Saving...</span>
+                </>
+              ) : (
+                <>
+                  <Check className="w-4 h-4" />
+                  <span>{editingProduct ? 'Save Changes' : 'Save Product'}</span>
+                </>
+              )}
             </button>
           </div>
         </form>

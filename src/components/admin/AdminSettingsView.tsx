@@ -1,13 +1,14 @@
 import React, { useState, useEffect } from 'react';
-import { Settings, Save, Check, Phone, Mail, MapPin, Truck, CreditCard, Share2, Instagram, Facebook, Youtube, Sparkles, RefreshCw, Image as ImageIcon } from 'lucide-react';
+import { Settings, Save, Check, Phone, Mail, MapPin, Truck, CreditCard, Share2, Instagram, Facebook, Youtube, Sparkles, RefreshCw, Loader2, AlertCircle } from 'lucide-react';
 import { StoreSettings } from '../../types';
+import type { SaveApiResult } from '../../utils/mediaStorage';
 import { PinterestIcon, TikTokIcon, formatSocialUrl } from '../../utils/social';
 import { CategoryImageUploader } from './CategoryImageUploader';
 import { BrandLogo } from '../common/BrandLogo';
 
 interface AdminSettingsViewProps {
   settings: StoreSettings;
-  onUpdateSettings: (settings: Partial<StoreSettings>) => void;
+  onUpdateSettings: (settings: Partial<StoreSettings>) => Promise<SaveApiResult<StoreSettings>> | void;
 }
 
 export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
@@ -33,18 +34,12 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
     settings.standardShippingFee ?? 250
   );
   const [freeShippingThreshold, setFreeShippingThreshold] = useState<number | ''>(
-    settings.freeShippingThreshold ?? 5000
+    settings.freeShippingThreshold ?? 3000
   );
 
-  const [allowCashOnDelivery, setAllowCashOnDelivery] = useState(
-    settings.allowCashOnDelivery ?? true
-  );
-  const [allowBankTransfer, setAllowBankTransfer] = useState(
-    settings.allowBankTransfer ?? true
-  );
-  const [allowOnlineCard, setAllowOnlineCard] = useState(
-    settings.allowOnlineCard ?? true
-  );
+  const allowCashOnDelivery = true;
+  const allowBankTransfer = false;
+  const allowOnlineCard = false;
 
   // Social Media Accounts (Managed from central configuration)
   const [instagram, setInstagram] = useState(
@@ -64,30 +59,88 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
     settings.socialLinks?.youtube || 'https://www.youtube.com/@RoshisPret'
   );
 
-  const handleSave = (e: React.FormEvent) => {
+  useEffect(() => {
+    setContactPhone(settings.contactPhone || '03087779147');
+    setContactEmail(settings.contactEmail || 'concierge@roshis.com');
+    setStoreAddress(
+      settings.storeAddress || 'Roshi’s Flagship Atelier, M.M. Alam Road, Gulberg III, Lahore, Pakistan'
+    );
+    setStandardShippingFee(settings.standardShippingFee ?? 250);
+    setFreeShippingThreshold(settings.freeShippingThreshold ?? 3000);
+    setInstagram(settings.socialLinks?.instagram || 'https://www.instagram.com/roshi.pret');
+    setFacebook(
+      settings.socialLinks?.facebook ||
+        'https://www.facebook.com/photo?fbid=122098564743505129&set=a.122098564899505129'
+    );
+    setTiktok(settings.socialLinks?.tiktok || 'https://www.tiktok.com/@roshis.pret');
+    setPinterest(settings.socialLinks?.pinterest || 'https://www.pinterest.com/Roshi4305');
+    setYoutube(settings.socialLinks?.youtube || 'https://www.youtube.com/@RoshisPret');
+  }, [
+    settings.contactPhone,
+    settings.contactEmail,
+    settings.storeAddress,
+    settings.standardShippingFee,
+    settings.freeShippingThreshold,
+    settings.socialLinks?.instagram,
+    settings.socialLinks?.facebook,
+    settings.socialLinks?.tiktok,
+    settings.socialLinks?.pinterest,
+    settings.socialLinks?.youtube,
+  ]);
+
+  const [isSaving, setIsSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [saveSuccess, setSaveSuccess] = useState<boolean>(false);
+
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    onUpdateSettings({
-      customBrandLogoUrl: customBrandLogoUrl.trim() || undefined,
-      brandTagline: brandTagline.trim() || undefined,
-      customBrandLogoHeight: Number(customBrandLogoHeight) || 44,
-      contactPhone: contactPhone.trim(),
-      whatsappNumber: contactPhone.trim(),
-      contactEmail: contactEmail.trim(),
-      storeAddress: storeAddress.trim(),
-      standardShippingFee: Number(standardShippingFee) || 0,
-      freeShippingThreshold: Number(freeShippingThreshold) || 0,
-      allowCashOnDelivery,
-      allowBankTransfer,
-      allowOnlineCard,
-      socialLinks: {
-        ...(settings.socialLinks || {}),
-        instagram: instagram.trim(),
-        facebook: facebook.trim(),
-        tiktok: tiktok.trim(),
-        pinterest: pinterest.trim(),
-        youtube: youtube.trim(),
-      },
-    });
+    if (isSaving) return;
+    setIsSaving(true);
+    setSaveError(null);
+    setSaveSuccess(false);
+
+    try {
+      const result = await onUpdateSettings({
+        customBrandLogoUrl: customBrandLogoUrl.trim(),
+        brandTagline: brandTagline.trim(),
+        customBrandLogoHeight: Number(customBrandLogoHeight) || 44,
+        contactPhone: contactPhone.trim(),
+        whatsappNumber: contactPhone.trim(),
+        contactEmail: contactEmail.trim(),
+        storeAddress: storeAddress.trim(),
+        standardShippingFee:
+          standardShippingFee === '' || !Number.isFinite(Number(standardShippingFee))
+            ? 250
+            : Math.max(0, Number(standardShippingFee)),
+        freeShippingThreshold:
+          freeShippingThreshold === '' || !Number.isFinite(Number(freeShippingThreshold))
+            ? 3000
+            : Math.max(0, Number(freeShippingThreshold)),
+        allowCashOnDelivery: true,
+        allowBankTransfer: false,
+        allowOnlineCard: false,
+        socialLinks: {
+          ...(settings.socialLinks || {}),
+          instagram: instagram.trim(),
+          facebook: facebook.trim(),
+          tiktok: tiktok.trim(),
+          pinterest: pinterest.trim(),
+          youtube: youtube.trim(),
+        },
+      });
+
+      if (result && result.ok === false) {
+        setSaveError(result.error || 'Failed to save Website Settings to server database.');
+        return;
+      }
+
+      setSaveSuccess(true);
+      setTimeout(() => setSaveSuccess(false), 4000);
+    } catch (err: any) {
+      setSaveError(err?.message || 'Unexpected error while saving Website Settings.');
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   return (
@@ -105,12 +158,56 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
 
         <button
           type="submit"
-          className="py-3 px-6 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-sm font-bold shadow-md transition-all flex items-center justify-center gap-2 cursor-pointer"
+          disabled={isSaving}
+          className={`py-3 px-6 rounded-xl text-sm font-bold shadow-md transition-all flex items-center justify-center gap-2 shrink-0 ${
+            isSaving
+              ? 'bg-emerald-500/80 text-white cursor-wait'
+              : 'bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer'
+          }`}
         >
-          <Save className="w-4 h-4" />
-          <span>Save Settings</span>
+          {isSaving ? (
+            <>
+              <Loader2 className="w-4 h-4 animate-spin" />
+              <span>Saving...</span>
+            </>
+          ) : saveSuccess ? (
+            <>
+              <Check className="w-4 h-4" />
+              <span>Saved Successfully</span>
+            </>
+          ) : (
+            <>
+              <Save className="w-4 h-4" />
+              <span>Save Settings</span>
+            </>
+          )}
         </button>
       </div>
+
+      {saveError && (
+        <div
+          role="alert"
+          className="p-4 bg-red-50 border border-red-200 rounded-xl text-sm text-red-800 flex items-start gap-2.5"
+        >
+          <AlertCircle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
+          <div>
+            <p className="font-bold">Could not save Website Settings</p>
+            <p className="text-xs text-red-700 mt-0.5">{saveError}</p>
+          </div>
+        </div>
+      )}
+
+      {saveSuccess && !saveError && (
+        <div
+          role="status"
+          className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-xl text-sm text-emerald-800 flex items-center gap-2.5"
+        >
+          <Check className="w-4 h-4 text-emerald-600 shrink-0" />
+          <span className="font-semibold">
+            Saved Successfully — your changes are stored on the server and live on the website.
+          </span>
+        </div>
+      )}
 
       {/* 1. Brand Logo & Visual Identity Card */}
       <div className="bg-white p-6 rounded-2xl border border-stone-200 shadow-2xs space-y-5">
@@ -187,32 +284,17 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
           />
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div className="space-y-1">
-            <label className="block text-xs font-semibold text-stone-700">
-              Brand Tagline (Shown below logo)
-            </label>
-            <input
-              type="text"
-              value={brandTagline}
-              onChange={(e) => setBrandTagline(e.target.value)}
-              placeholder="READY TO WEAR"
-              className="w-full px-3.5 py-2.5 bg-stone-50 border border-stone-300 rounded-xl text-sm"
-            />
-          </div>
-
-          <div className="space-y-1">
-            <label className="block text-xs font-semibold text-stone-700">
-              Direct Image URL (Alternative)
-            </label>
-            <input
-              type="url"
-              value={customBrandLogoUrl}
-              onChange={(e) => setCustomBrandLogoUrl(e.target.value)}
-              placeholder="https://.../brand-logo.png"
-              className="w-full px-3.5 py-2.5 bg-stone-50 border border-stone-300 rounded-xl text-sm"
-            />
-          </div>
+        <div className="space-y-1 max-w-xl">
+          <label className="block text-xs font-semibold text-stone-700">
+            Brand Tagline (Shown below logo)
+          </label>
+          <input
+            type="text"
+            value={brandTagline}
+            onChange={(e) => setBrandTagline(e.target.value)}
+            placeholder="READY TO WEAR"
+            className="w-full px-3.5 py-2.5 bg-stone-50 border border-stone-300 rounded-xl text-sm"
+          />
         </div>
       </div>
 
@@ -276,8 +358,9 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
             </label>
             <input
               type="number"
+              min={0}
               value={standardShippingFee}
-              onChange={(e) => setStandardShippingFee(Number(e.target.value))}
+              onChange={(e) => setStandardShippingFee(e.target.value === '' ? '' : Math.max(0, Number(e.target.value)))}
               className="w-full px-3.5 py-2.5 bg-stone-50 border border-stone-300 rounded-xl text-sm font-mono"
             />
           </div>
@@ -288,10 +371,14 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
             </label>
             <input
               type="number"
+              min={0}
               value={freeShippingThreshold}
-              onChange={(e) => setFreeShippingThreshold(Number(e.target.value))}
+              onChange={(e) => setFreeShippingThreshold(e.target.value === '' ? '' : Math.max(0, Number(e.target.value)))}
               className="w-full px-3.5 py-2.5 bg-stone-50 border border-stone-300 rounded-xl text-sm font-mono"
             />
+            <p className="text-[11px] text-stone-500 mt-1">
+              Orders strictly above PKR {Number(freeShippingThreshold || 0).toLocaleString()} qualify for free delivery.
+            </p>
           </div>
         </div>
 
@@ -335,7 +422,6 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
                 onChange={(e) => setInstagram(e.target.value)}
                 placeholder="https://www.instagram.com/roshi.pret"
                 className="w-full px-3 py-2 bg-white border border-stone-300 rounded-lg text-xs font-mono"
-                required
               />
               <p className="text-[10px] text-stone-500">
                 Official Account: <strong className="text-stone-700">roshi.pret</strong>
@@ -364,7 +450,6 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
                 onChange={(e) => setFacebook(e.target.value)}
                 placeholder="https://www.facebook.com/photo?fbid=122098564743505129&set=a.122098564899505129"
                 className="w-full px-3 py-2 bg-white border border-stone-300 rounded-lg text-xs font-mono"
-                required
               />
               <p className="text-[10px] text-stone-500">
                 Official Page: <strong className="text-stone-700 break-all text-[9.5px]">https://www.facebook.com/photo?fbid=122098564743505129&set=a.122098564899505129</strong>
@@ -393,7 +478,6 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
                 onChange={(e) => setTiktok(e.target.value)}
                 placeholder="https://www.tiktok.com/@roshis.pret"
                 className="w-full px-3 py-2 bg-white border border-stone-300 rounded-lg text-xs font-mono"
-                required
               />
               <p className="text-[10px] text-stone-500">
                 Official Account: <strong className="text-stone-700">roshis.pret</strong>
@@ -422,7 +506,6 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
                 onChange={(e) => setPinterest(e.target.value)}
                 placeholder="https://www.pinterest.com/Roshi4305"
                 className="w-full px-3 py-2 bg-white border border-stone-300 rounded-lg text-xs font-mono"
-                required
               />
               <p className="text-[10px] text-stone-500">
                 Official Account: <strong className="text-stone-700">Roshi4305</strong>
@@ -451,7 +534,6 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
                 onChange={(e) => setYoutube(e.target.value)}
                 placeholder="https://www.youtube.com/@RoshisPret"
                 className="w-full px-3 py-2 bg-white border border-stone-300 rounded-lg text-xs font-mono"
-                required
               />
               <p className="text-[10px] text-stone-500">
                 Official Channel: <strong className="text-stone-700">RoshisPret</strong>
@@ -462,54 +544,83 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
 
         {/* Payment Methods */}
         <div className="md:col-span-2 bg-white p-6 rounded-2xl border border-stone-200 shadow-2xs space-y-4">
-          <h3 className="font-serif font-bold text-lg text-stone-900 flex items-center gap-2">
-            <CreditCard className="w-5 h-5 text-purple-600" />
-            <span>Allowed Payment Methods</span>
-          </h3>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <h3 className="font-serif font-bold text-lg text-stone-900 flex items-center gap-2">
+              <CreditCard className="w-5 h-5 text-purple-600" />
+              <span>Allowed Payment Methods</span>
+            </h3>
+            <span className="text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-full self-start sm:self-auto">
+              Cash on Delivery Only (Backend Enforced)
+            </span>
+          </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <label className="flex items-center gap-3 p-4 bg-stone-50 border border-stone-200 rounded-xl cursor-pointer hover:bg-stone-100 transition-colors">
+            <label className="flex items-center gap-3 p-4 bg-emerald-50/60 border border-emerald-300 rounded-xl cursor-default">
               <input
                 type="checkbox"
                 checked={allowCashOnDelivery}
-                onChange={(e) => setAllowCashOnDelivery(e.target.checked)}
-                className="w-4 h-4 text-[#B91C1C] rounded"
+                disabled
+                readOnly
+                className="w-4 h-4 text-emerald-700 rounded accent-emerald-700"
               />
-              <div>
-                <span className="font-bold text-sm text-stone-900 block">
-                  Cash on Delivery (COD)
-                </span>
-                <span className="text-xs text-stone-500">Pay cash upon parcel arrival</span>
+              <div className="flex-1 min-w-0">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-sm text-stone-900">
+                    Cash on Delivery (COD)
+                  </span>
+                  <span className="text-[10px] font-bold uppercase text-emerald-800 bg-emerald-100 px-1.5 py-0.5 rounded">
+                    Active
+                  </span>
+                </div>
+                <span className="text-xs text-stone-600 block mt-0.5">Pay cash upon parcel arrival</span>
               </div>
             </label>
 
-            <label className="flex items-center gap-3 p-4 bg-stone-50 border border-stone-200 rounded-xl cursor-pointer hover:bg-stone-100 transition-colors">
+            <label
+              aria-disabled="true"
+              className="flex items-center gap-3 p-4 bg-stone-100/80 border border-stone-200 rounded-xl opacity-65 cursor-not-allowed select-none"
+            >
               <input
                 type="checkbox"
                 checked={allowBankTransfer}
-                onChange={(e) => setAllowBankTransfer(e.target.checked)}
-                className="w-4 h-4 text-[#B91C1C] rounded"
+                disabled
+                readOnly
+                className="w-4 h-4 rounded"
               />
-              <div>
-                <span className="font-bold text-sm text-stone-900 block">
-                  Direct Bank Transfer
-                </span>
-                <span className="text-xs text-stone-500">Meezan Bank IBAN transfer</span>
+              <div className="flex-1 min-w-0">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-sm text-stone-600">
+                    Direct Bank Transfer
+                  </span>
+                  <span className="text-[10px] font-bold uppercase text-stone-600 bg-stone-200 px-1.5 py-0.5 rounded">
+                    Disabled
+                  </span>
+                </div>
+                <span className="text-xs text-stone-500 block mt-0.5">Disabled — blocked on checkout &amp; server</span>
               </div>
             </label>
 
-            <label className="flex items-center gap-3 p-4 bg-stone-50 border border-stone-200 rounded-xl cursor-pointer hover:bg-stone-100 transition-colors">
+            <label
+              aria-disabled="true"
+              className="flex items-center gap-3 p-4 bg-stone-100/80 border border-stone-200 rounded-xl opacity-65 cursor-not-allowed select-none"
+            >
               <input
                 type="checkbox"
                 checked={allowOnlineCard}
-                onChange={(e) => setAllowOnlineCard(e.target.checked)}
-                className="w-4 h-4 text-[#B91C1C] rounded"
+                disabled
+                readOnly
+                className="w-4 h-4 rounded"
               />
-              <div>
-                <span className="font-bold text-sm text-stone-900 block">
-                  Credit / Debit Card
-                </span>
-                <span className="text-xs text-stone-500">Visa, Mastercard online</span>
+              <div className="flex-1 min-w-0">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-sm text-stone-600">
+                    Credit / Debit Card
+                  </span>
+                  <span className="text-[10px] font-bold uppercase text-stone-600 bg-stone-200 px-1.5 py-0.5 rounded">
+                    Disabled
+                  </span>
+                </div>
+                <span className="text-xs text-stone-500 block mt-0.5">Disabled — blocked on checkout &amp; server</span>
               </div>
             </label>
           </div>

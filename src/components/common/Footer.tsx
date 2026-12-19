@@ -669,15 +669,21 @@ export const Footer: React.FC = () => {
             <span className="text-[11px] uppercase tracking-wider text-stone-400">
               Accepted In Pakistan:
             </span>
-            <span className="px-2 py-1 bg-stone-900 border border-stone-800 text-[10px] text-stone-300 font-mono">
-              Cash on Delivery (COD)
-            </span>
-            <span className="px-2 py-1 bg-stone-900 border border-stone-800 text-[10px] text-stone-300 font-mono">
-              Direct Bank Transfer
-            </span>
-            <span className="px-2 py-1 bg-stone-900 border border-stone-800 text-[10px] text-stone-300 font-mono">
-              Debit / Credit Card
-            </span>
+            {storeSettings.allowCashOnDelivery !== false && (
+              <span className="px-2 py-1 bg-stone-900 border border-stone-800 text-[10px] text-stone-300 font-mono">
+                Cash on Delivery (COD)
+              </span>
+            )}
+            {storeSettings.allowBankTransfer === true && (
+              <span className="px-2 py-1 bg-stone-900 border border-stone-800 text-[10px] text-stone-300 font-mono">
+                Direct Bank Transfer
+              </span>
+            )}
+            {storeSettings.allowOnlineCard === true && (
+              <span className="px-2 py-1 bg-stone-900 border border-stone-800 text-[10px] text-stone-300 font-mono">
+                Debit / Credit Card
+              </span>
+            )}
           </div>
 
           <div className="flex items-center gap-4">

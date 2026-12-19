@@ -12,6 +12,7 @@ import {
   formatOptimizationNotice,
 } from '../../utils/mediaStorage';
 import { saveStoreStateToFirestore } from '../../services/firebaseStoreService';
+import { getAdminRequestHeaders, notifyStorefrontSync } from '../../utils/adminAuthBridge';
 import {
   X,
   Upload,
@@ -513,10 +514,11 @@ export const HairCareMediaModal: React.FC<HairCareMediaModalProps> = ({
         });
       }
 
-      // 3. Persistent Server API call (writes directly to uploads/store_state.json)
+      // 3. Persistent Server API call (writes authoritatively to Firestore + disk mirror)
       const apiResponse = await fetch('/api/haircare-subcategories', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: getAdminRequestHeaders(true),
         body: JSON.stringify({ subcategories: updatedSubcategories }),
       });
 
@@ -524,6 +526,7 @@ export const HairCareMediaModal: React.FC<HairCareMediaModalProps> = ({
         const errorData = await apiResponse.json().catch(() => ({}));
         throw new Error(errorData.error || `Server responded with status ${apiResponse.status}`);
       }
+      notifyStorefrontSync('store-state');
 
       // 4. Direct Cloud Firestore save for authoritative persistent cloud storage
       const firestoreSuccess = await saveStoreStateToFirestore({

@@ -12,6 +12,7 @@ import {
   formatOptimizationNotice,
 } from '../../utils/mediaStorage';
 import { saveStoreStateToFirestore } from '../../services/firebaseStoreService';
+import { getAdminRequestHeaders } from '../../utils/adminAuthBridge';
 import { HairCareMediaModal } from './HairCareMediaModal';
 import {
   Droplets,
@@ -266,7 +267,8 @@ export const HairCareSubcategoriesMediaManager: React.FC = () => {
     try {
       await fetch('/api/haircare-subcategories', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: getAdminRequestHeaders(true),
         body: JSON.stringify({ subcategories: updatedSubcategories }),
       });
     } catch (apiErr) {
@@ -429,7 +431,8 @@ export const HairCareSubcategoriesMediaManager: React.FC = () => {
 
       fetch('/api/haircare-subcategories', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: getAdminRequestHeaders(true),
         body: JSON.stringify({
           subcategories: subcategoriesList.map((s) =>
             s.id === currentSub.id
@@ -560,7 +563,8 @@ export const HairCareSubcategoriesMediaManager: React.FC = () => {
 
       fetch('/api/haircare-subcategories', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: getAdminRequestHeaders(true),
         body: JSON.stringify({
           subcategories: subcategoriesList.map((s) =>
             s.id === currentSub.id ? { ...s, videos: updatedVideos } : s
@@ -592,7 +596,8 @@ export const HairCareSubcategoriesMediaManager: React.FC = () => {
     });
     fetch('/api/haircare-subcategories', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      headers: getAdminRequestHeaders(true),
       body: JSON.stringify({
         subcategories: subcategoriesList.map((s) =>
           s.id === currentSub.id ? { ...s, images: updated, image: newCover } : s
@@ -613,7 +618,8 @@ export const HairCareSubcategoriesMediaManager: React.FC = () => {
     });
     fetch('/api/haircare-subcategories', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      headers: getAdminRequestHeaders(true),
       body: JSON.stringify({
         subcategories: subcategoriesList.map((s) =>
           s.id === currentSub.id ? { ...s, videos: updated } : s
@@ -633,7 +639,8 @@ export const HairCareSubcategoriesMediaManager: React.FC = () => {
     });
     fetch('/api/haircare-subcategories', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      headers: getAdminRequestHeaders(true),
       body: JSON.stringify({
         subcategories: subcategoriesList.map((s) =>
           s.id === currentSub.id ? { ...s, image: imgUrl } : s
@@ -781,7 +788,8 @@ export const HairCareSubcategoriesMediaManager: React.FC = () => {
     try {
       const apiRes = await fetch('/api/haircare-subcategories', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: getAdminRequestHeaders(true),
         body: JSON.stringify({ subcategories: updatedSubcategories }),
       });
 

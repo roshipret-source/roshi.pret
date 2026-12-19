@@ -54,13 +54,21 @@ import { DEFAULT_CUSTOMIZED_ORDERS } from '../data/defaultCustomizedOrders';
 import { HairCareCategoryItem, DEFAULT_HAIR_CARE_CATEGORY_ITEMS } from '../data/hairCareCategories';
 import { AccessoryCategoryItem, DEFAULT_ACCESSORY_CATEGORY_ITEMS } from '../data/accessoriesCategories';
 import {
+  SaveApiResult,
   persistProductsCatalog,
   loadProductsCatalog,
   fetchProductsFromServer,
   saveProductsToServer,
+  saveProductsToServerDetailed,
+  saveSingleProductToServer,
+  updateSingleProductOnServer,
+  deleteSingleProductOnServer,
   fetchStoreStateFromServer,
   saveStoreStateToServer,
+  saveStoreStateToServerDetailed,
+  createOrderOnServer,
 } from '../utils/mediaStorage';
+import { isAdminSessionActive } from '../utils/adminAuthBridge';
 import { hydrateResponsiveImageRegistry } from '../utils/responsiveImages';
 import {
   MAIN_CATEGORY_REPRESENTATIVE_IMAGES,
@@ -299,11 +307,11 @@ interface StoreContextType {
 
   // Admin
   setAdminRole: (role: AdminRole) => void;
-  addProduct: (product: Omit<Product, 'id' | 'createdAt'>) => void;
-  updateProduct: (id: string, updates: Partial<Product>) => void;
-  duplicateProduct: (id: string) => void;
-  deleteProduct: (id: string) => void;
-  toggleProductArchive: (id: string) => void;
+  addProduct: (product: Omit<Product, 'id' | 'createdAt'>) => Promise<SaveApiResult<Product>>;
+  updateProduct: (id: string, updates: Partial<Product>) => Promise<SaveApiResult<Product>>;
+  duplicateProduct: (id: string) => Promise<SaveApiResult<Product>>;
+  deleteProduct: (id: string) => Promise<SaveApiResult<void>>;
+  toggleProductArchive: (id: string) => Promise<SaveApiResult<Product>>;
   updateOrderStatus: (orderId: string, status: OrderStatus, note?: string) => void;
   submitReturnRequest: (
     orderId: string,
@@ -319,7 +327,8 @@ interface StoreContextType {
   addCoupon: (coupon: Coupon) => void;
   toggleCouponActive: (code: string) => void;
   deleteCoupon: (code: string) => void;
-  updateStoreSettings: (settings: Partial<StoreSettings>) => void;
+  updateStoreSettings: (settings: Partial<StoreSettings>) => Promise<SaveApiResult<StoreSettings>>;
+  refreshStoreFromServer: (force?: boolean) => Promise<void>;
 
   // Women Category Visuals Management
   womenCategoryVisuals: Record<string, WomenCategoryVisual>;
@@ -755,34 +764,23 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
 
   // Server hydration guard: prevents premature auto-saves from overwriting server DB on page load
   const isServerHydratedRef = useRef(false);
+  const hasServerProductsLoadedRef = useRef(false);
+  const lastSyncAtRef = useRef(0);
+  const refreshInFlightRef = useRef(false);
 
-  // Hydrate from persistent server storage and local IndexedDB on mount
-  useEffect(() => {
-    hydrateResponsiveImageRegistry();
-    // 1. Initial fast local hydration from IndexedDB
-    loadProductsCatalog().then((storedCatalog) => {
-      if (storedCatalog && Array.isArray(storedCatalog) && storedCatalog.length > 0) {
-        setProducts(storedCatalog);
+  const applyServerSnapshot = useCallback((serverCatalog: any[] | null, serverState: Record<string, any> | null) => {
+    if (Array.isArray(serverCatalog)) {
+      hasServerProductsLoadedRef.current = true;
+      setProducts(serverCatalog);
+      try {
+        localStorage.setItem('roshis_products_v20', JSON.stringify(serverCatalog));
+      } catch {
+        // Ignore localStorage quota overflow
       }
-    });
+      persistProductsCatalog(serverCatalog);
+    }
 
-    // 2. Authoritative server hydration to load permanently saved server products and store state
-    Promise.all([
-      fetchProductsFromServer(),
-      fetchStoreStateFromServer(),
-    ])
-      .then(([serverCatalog, serverState]) => {
-        if (serverCatalog && Array.isArray(serverCatalog) && serverCatalog.length > 0) {
-          setProducts(serverCatalog);
-          try {
-            localStorage.setItem('roshis_products_v20', JSON.stringify(serverCatalog));
-          } catch {
-            // Ignore localStorage quota overflow
-          }
-          persistProductsCatalog(serverCatalog);
-        }
-
-        if (serverState && typeof serverState === 'object') {
+    if (serverState && typeof serverState === 'object') {
           if (Array.isArray(serverState.categories) && serverState.categories.length > 0) {
             const sanitized = serverState.categories.map((c: any) => {
               if (c.id === 'prince-coat' || c.name === 'Prince Coat' || c.name === 'Print Coat') {
@@ -813,6 +811,9 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
               const merged = {
                 ...prev,
                 ...serverState.storeSettings,
+                allowCashOnDelivery: true,
+                allowBankTransfer: false,
+                allowOnlineCard: false,
                 socialLinks: sanitizeSocialLinks({
                   ...(prev.socialLinks || {}),
                   ...(serverState.storeSettings.socialLinks || {}),
@@ -1024,20 +1025,90 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
               localStorage.setItem('roshis_customized_orders_v1', JSON.stringify(serverState.customizedOrders));
             } catch {}
           }
-        }
-
-        // Defer enabling auto-saves until React finishes flushing hydrated state effects
-        setTimeout(() => {
-          isServerHydratedRef.current = true;
-        }, 1500);
-      })
-      .catch((err) => {
-        console.warn('Authoritative server hydration error:', err);
-        setTimeout(() => {
-          isServerHydratedRef.current = true;
-        }, 1500);
-      });
+    }
   }, []);
+
+  const refreshStoreFromServer = useCallback(async (force = false) => {
+    const now = Date.now();
+    if (refreshInFlightRef.current) return;
+    if (!force && now - lastSyncAtRef.current < 30_000) return;
+    refreshInFlightRef.current = true;
+    lastSyncAtRef.current = now;
+    try {
+      const [serverCatalog, serverState] = await Promise.all([
+        fetchProductsFromServer(),
+        fetchStoreStateFromServer(),
+      ]);
+      applyServerSnapshot(serverCatalog, serverState);
+    } catch (err) {
+      console.warn('Authoritative server hydration error:', err);
+    } finally {
+      refreshInFlightRef.current = false;
+      if (!isServerHydratedRef.current) {
+        setTimeout(() => {
+          isServerHydratedRef.current = true;
+        }, 1200);
+      }
+    }
+  }, [applyServerSnapshot]);
+
+  // Initial mount hydration (server always wins over IndexedDB/localStorage caches)
+  useEffect(() => {
+    hydrateResponsiveImageRegistry();
+    loadProductsCatalog().then((storedCatalog) => {
+      if (
+        !hasServerProductsLoadedRef.current &&
+        storedCatalog &&
+        Array.isArray(storedCatalog) &&
+        storedCatalog.length > 0
+      ) {
+        setProducts(storedCatalog);
+      }
+    });
+    refreshStoreFromServer(true);
+  }, [refreshStoreFromServer]);
+
+  // Live synchronization across tabs, windows, and focus changes
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    let channel: BroadcastChannel | null = null;
+    try {
+      if ('BroadcastChannel' in window) {
+        channel = new BroadcastChannel('roshis_store_sync');
+        channel.onmessage = () => {
+          refreshStoreFromServer(true);
+        };
+      }
+    } catch {
+      channel = null;
+    }
+
+    const handleStorage = (e: StorageEvent) => {
+      if (e.key === 'roshis_sync_tick') {
+        refreshStoreFromServer(true);
+      }
+    };
+    const handleFocus = () => {
+      refreshStoreFromServer(false);
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        refreshStoreFromServer(false);
+      }
+    };
+
+    window.addEventListener('storage', handleStorage);
+    window.addEventListener('focus', handleFocus);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      if (channel) {
+        channel.close();
+      }
+      window.removeEventListener('storage', handleStorage);
+      window.removeEventListener('focus', handleFocus);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [refreshStoreFromServer]);
 
   // Collections (Explore Our Collection)
   const [collections, setCollections] = useState<CollectionItem[]>(() => {
@@ -1070,7 +1141,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     } catch (e) {
       console.warn('Failed to save collections:', e);
     }
-    if (!isServerHydratedRef.current) return;
+    if (!isServerHydratedRef.current || !isAdminSessionActive()) return;
     const timer = setTimeout(() => {
       saveStoreStateToServer({ collections }).catch(() => {});
     }, 600);
@@ -1236,6 +1307,9 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         const res = {
           ...INITIAL_STORE_SETTINGS,
           ...parsed,
+          allowCashOnDelivery: true,
+          allowBankTransfer: false,
+          allowOnlineCard: false,
           socialLinks,
         };
         if (!res.collectionsBannerImage || res.collectionsBannerImage.includes('unsplash.com')) {
@@ -1293,7 +1367,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     } catch (e) {
       console.warn('Failed to save herbal essence settings:', e);
     }
-    if (!isServerHydratedRef.current) return;
+    if (!isServerHydratedRef.current || !isAdminSessionActive()) return;
     const timer = setTimeout(() => {
       saveStoreStateToServer({ herbalEssenceSettings }).catch(() => {});
     }, 600);
@@ -1359,7 +1433,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     } catch (e) {
       console.warn('Failed to save hair care subcategories to localStorage:', e);
     }
-    if (!isServerHydratedRef.current) return;
+    if (!isServerHydratedRef.current || !isAdminSessionActive()) return;
     const timer = setTimeout(() => {
       saveStoreStateToServer({ hairCareSubcategories }).catch(() => {});
     }, 600);
@@ -1490,7 +1564,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     } catch (e) {
       console.warn('Failed to save accessory subcategories to localStorage:', e);
     }
-    if (!isServerHydratedRef.current) return;
+    if (!isServerHydratedRef.current || !isAdminSessionActive()) return;
     const timer = setTimeout(() => {
       saveStoreStateToServer({ accessorySubcategories }).catch(() => {});
     }, 600);
@@ -1892,7 +1966,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     } catch (e) {
       console.warn('Failed to save women category visuals:', e);
     }
-    if (!isServerHydratedRef.current) return;
+    if (!isServerHydratedRef.current || !isAdminSessionActive()) return;
     const timer = setTimeout(() => {
       saveStoreStateToServer({ womenCategoryVisuals }).catch(() => {});
     }, 600);
@@ -2052,7 +2126,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     } catch (e) {
       console.warn('Failed to save men category visuals:', e);
     }
-    if (!isServerHydratedRef.current) return;
+    if (!isServerHydratedRef.current || !isAdminSessionActive()) return;
     const timer = setTimeout(() => {
       saveStoreStateToServer({ menCategoryVisuals }).catch(() => {});
     }, 600);
@@ -2586,7 +2660,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     } catch (e) {
       console.warn('Failed to save categories:', e);
     }
-    if (!isServerHydratedRef.current) return;
+    if (!isServerHydratedRef.current || !isAdminSessionActive()) return;
     const timer = setTimeout(() => {
       saveStoreStateToServer({ categories }).catch(() => {});
     }, 600);
@@ -2771,22 +2845,14 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     return false;
   };
 
-  // Sync state to LocalStorage and persistent catalog storage
+  // Keep local browser caches warm; server writes happen explicitly in admin CRUD actions
   useEffect(() => {
     try {
       localStorage.setItem('roshis_products_v20', JSON.stringify(products));
     } catch (e) {
       console.warn('LocalStorage limit reached for products, relying on persistent catalog DB:', e);
     }
-    // Always persist into resilient IndexedDB storage
     persistProductsCatalog(products);
-
-    if (!isServerHydratedRef.current) return;
-    // Debounced sync to permanent server disk storage
-    const timer = setTimeout(() => {
-      saveProductsToServer(products).catch(() => {});
-    }, 600);
-    return () => clearTimeout(timer);
   }, [products]);
 
   useEffect(() => {
@@ -2811,7 +2877,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     } catch (e) {
       console.warn('Failed to save orders:', e);
     }
-    if (!isServerHydratedRef.current) return;
+    if (!isServerHydratedRef.current || !isAdminSessionActive()) return;
     const timer = setTimeout(() => {
       saveStoreStateToServer({ orders }).catch(() => {});
     }, 600);
@@ -2837,7 +2903,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     } catch (e) {
       console.warn('Failed to save coupons:', e);
     }
-    if (!isServerHydratedRef.current) return;
+    if (!isServerHydratedRef.current || !isAdminSessionActive()) return;
     const timer = setTimeout(() => {
       saveStoreStateToServer({ coupons }).catch(() => {});
     }, 600);
@@ -2852,17 +2918,13 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     }
   }, [loyaltyTransactions]);
 
+  // Keep local browser settings cache warm; server writes happen explicitly in updateStoreSettings
   useEffect(() => {
     try {
       localStorage.setItem('roshis_settings_v2', JSON.stringify(storeSettings));
     } catch (e) {
       console.warn('Failed to save settings:', e);
     }
-    if (!isServerHydratedRef.current) return;
-    const timer = setTimeout(() => {
-      saveStoreStateToServer({ storeSettings }).catch(() => {});
-    }, 600);
-    return () => clearTimeout(timer);
   }, [storeSettings]);
 
   useEffect(() => {
@@ -2888,7 +2950,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     } catch (e) {
       console.warn('Failed to save homepage top banners:', e);
     }
-    if (!isServerHydratedRef.current) return;
+    if (!isServerHydratedRef.current || !isAdminSessionActive()) return;
     const timer = setTimeout(() => {
       saveStoreStateToServer({ homepageTopBanners }).catch(() => {});
     }, 600);
@@ -3064,6 +3126,9 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         subcategory: subcategoryFilter !== undefined ? subcategoryFilter : null,
       }));
     }
+    if (activeView === 'admin' && view !== 'admin') {
+      refreshStoreFromServer(true);
+    }
     setActiveView(view);
 
     // Sync URL hash cleanly without pushing duplicate identical history entries
@@ -3130,7 +3195,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   const cartSubtotal = cart.reduce((sum, item) => sum + item.price * item.quantity, 0);
 
   const cartShipping =
-    cartSubtotal === 0 || cartSubtotal >= storeSettings.freeShippingThreshold
+    cartSubtotal === 0 || cartSubtotal > storeSettings.freeShippingThreshold
       ? 0
       : storeSettings.standardShippingFee;
 
@@ -3264,21 +3329,21 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     showToast('Promo code removed.', 'info');
   };
 
-  // Place Order
+  // Place Order — strictly enforced via backend POST /api/orders (COD only & authoritative shipping)
   const placeOrder = async (
     shippingAddress: ShippingAddress,
     paymentMethod: 'cod' | 'bank_transfer' | 'card'
   ): Promise<Order> => {
-    const orderNum = Math.floor(1000 + Math.random() * 9000);
-    const trackingDigits = Math.floor(100000 + Math.random() * 900000);
-    const newOrderId = `ORD-${orderNum}`;
-    const trackingNum = `RSH-PK-${trackingDigits}`;
-    const timestamp = new Date().toISOString();
+    if (paymentMethod !== 'cod') {
+      const msg =
+        'Only Cash on Delivery (COD) is currently active. Direct Bank Transfer and Credit/Debit Card payments are disabled.';
+      showToast(msg, 'error');
+      throw new Error(msg);
+    }
 
-    const newOrder: Order = {
-      id: newOrderId,
-      trackingNumber: trackingNum,
-      customer: shippingAddress,
+    const orderRes = await createOrderOnServer({
+      shippingAddress,
+      paymentMethod: 'cod',
       items: cart.map((item) => ({
         productId: item.productId,
         name: item.name,
@@ -3287,32 +3352,22 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         size: item.size,
         color: item.color,
         image: item.image,
-        customizedMeasurements: item.customizedMeasurements,
+        ...(item.customizedMeasurements ? { customizedMeasurements: item.customizedMeasurements } : {}),
       })),
-      subtotal: cartSubtotal,
-      shippingFee: cartShipping,
-      discount: cartDiscount,
-      total: cartTotal,
-      paymentMethod,
-      paymentStatus: paymentMethod === 'card' ? 'paid' : 'pending',
-      status: 'Pending',
-      statusHistory: [
-        {
-          status: 'Pending',
-          timestamp,
-          note: `Order placed via ${
-            paymentMethod === 'cod'
-              ? 'Cash on Delivery (COD)'
-              : paymentMethod === 'bank_transfer'
-              ? 'Direct Bank Transfer'
-              : 'Online Card Gateway'
-          }`,
-        },
-      ],
-      createdAt: timestamp,
-    };
+      couponCode: appliedCoupon?.code || null,
+    });
 
-    // Update product stock counts
+    if (!orderRes.ok || !orderRes.data) {
+      const errMsg = orderRes.error || 'Could not place your order. Please try again.';
+      showToast(errMsg, 'error');
+      throw new Error(errMsg);
+    }
+
+    const newOrder: Order = orderRes.data;
+    const newOrderId = newOrder.id;
+    const timestamp = newOrder.createdAt;
+
+    // Update local product stock counts for responsive UI
     setProducts((prev) =>
       prev.map((prod) => {
         const inCart = cart.find((c) => c.productId === prod.id);
@@ -3343,18 +3398,16 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       })
     );
 
-    // Increment coupon count if used
     if (appliedCoupon) {
       setCoupons((prev) =>
         prev.map((c) => (c.code === appliedCoupon.code ? { ...c, usedCount: c.usedCount + 1 } : c))
       );
     }
 
-    setOrders((prev) => [newOrder, ...prev]);
+    setOrders((prev) => [newOrder, ...prev.filter((o) => o.id !== newOrder.id)]);
     setLastPlacedOrder(newOrder);
 
-    // Track user purchase in Loyalty Points system (1 point per PKR 100 spent)
-    const pointsEarned = Math.max(1, Math.floor(cartTotal / 100));
+    const pointsEarned = Math.max(1, Math.floor(newOrder.total / 100));
     const loyaltyTx: LoyaltyTransaction = {
       id: `tx-order-${newOrderId}-${Date.now()}`,
       orderId: newOrderId,
@@ -3362,7 +3415,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       points: pointsEarned,
       description: `Earned from purchase #${newOrderId}`,
       date: timestamp,
-      orderTotal: cartTotal,
+      orderTotal: newOrder.total,
     };
     setLoyaltyTransactions((prev) => [loyaltyTx, ...prev]);
 
@@ -3520,111 +3573,149 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     };
   };
 
-  // Admin Actions
-  const addProduct = (prodData: Omit<Product, 'id' | 'createdAt'>) => {
-    const newId = `prod-${Date.now().toString(36)}`;
+  // Admin Actions (server-authoritative — never show fake success before server confirmation)
+  const addProduct = async (
+    prodData: Omit<Product, 'id' | 'createdAt'>
+  ): Promise<SaveApiResult<Product>> => {
+    const newId = `prod-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     const newProduct: Product = {
       ...prodData,
       id: newId,
       createdAt: new Date().toISOString(),
     };
-    setProducts((prev) => {
-      const updated = [newProduct, ...prev];
-      saveProductsToServer(updated).catch(() => {});
-      return updated;
-    });
-    showToast(`Product "${newProduct.name}" created successfully and saved permanently to server.`);
+
+    const res = await saveSingleProductToServer(newProduct);
+    if (!res.ok) {
+      showToast(res.error || 'Failed to save product to server database.', 'error');
+      return { ok: false, error: res.error, status: res.status, quotaExceeded: res.quotaExceeded };
+    }
+
+    const authoritativeList = Array.isArray(res.data?.products)
+      ? (res.data!.products as Product[])
+      : [newProduct, ...products];
+    setProducts(authoritativeList);
+    try {
+      localStorage.setItem('roshis_products_v20', JSON.stringify(authoritativeList));
+    } catch {}
+    persistProductsCatalog(authoritativeList);
+    return { ok: true, data: (res.data?.savedProduct as Product) || newProduct };
   };
 
-  const updateProduct = (id: string, updates: Partial<Product>) => {
-    setProducts((prev) => {
-      const updated = prev.map((p) => (p.id === id ? { ...p, ...updates } : p));
-      saveProductsToServer(updated).catch(() => {});
-      persistProductsCatalog(updated);
-      return updated;
-    });
-    showToast('Product updated successfully and saved permanently to server.');
+  const updateProduct = async (
+    id: string,
+    updates: Partial<Product>
+  ): Promise<SaveApiResult<Product>> => {
+    const res = await updateSingleProductOnServer(id, updates);
+    if (!res.ok) {
+      showToast(res.error || 'Failed to update product on server database.', 'error');
+      return { ok: false, error: res.error, status: res.status, quotaExceeded: res.quotaExceeded };
+    }
+
+    const authoritativeList = Array.isArray(res.data?.products)
+      ? (res.data!.products as Product[])
+      : products.map((p) => (p.id === id ? { ...p, ...updates, id } : p));
+    setProducts(authoritativeList);
+    try {
+      localStorage.setItem('roshis_products_v20', JSON.stringify(authoritativeList));
+    } catch {}
+    persistProductsCatalog(authoritativeList);
+    return { ok: true, data: res.data?.product as Product };
   };
 
   const toggleProductOnSale = (productId: string, isOnSale: boolean, salePrice?: number) => {
-    setProducts((prev) => {
-      const updated = prev.map((p) => {
-        if (p.id !== productId) return p;
-        const newSalePrice = salePrice !== undefined ? salePrice : (p.salePrice || Math.round(p.price * 0.75));
-        return {
-          ...p,
-          isOnSale,
-          salePublished: isOnSale ? (p.salePublished !== undefined ? p.salePublished : true) : false,
-          salePrice: isOnSale ? newSalePrice : p.salePrice,
-          badge: isOnSale ? ('SALE' as const) : (p.badge === 'SALE' ? undefined : p.badge),
-        };
-      });
-      saveProductsToServer(updated).catch(() => {});
-      persistProductsCatalog(updated);
-      return updated;
+    const target = products.find((p) => p.id === productId);
+    if (!target) return;
+    const newSalePrice = salePrice !== undefined ? salePrice : (target.salePrice || Math.round(target.price * 0.75));
+    const updates: Partial<Product> = {
+      isOnSale,
+      salePublished: isOnSale ? (target.salePublished !== undefined ? target.salePublished : true) : false,
+      salePrice: isOnSale ? newSalePrice : target.salePrice,
+      badge: isOnSale ? ('SALE' as const) : (target.badge === 'SALE' ? undefined : target.badge),
+    };
+    void updateProduct(productId, updates).then((res) => {
+      if (res.ok) {
+        showToast(
+          isOnSale
+            ? 'Product marked ON SALE and saved to the server.'
+            : 'Product removed from SALE page and saved to the server.',
+          'info'
+        );
+      }
     });
-    showToast(
-      isOnSale
-        ? 'Product marked ON SALE and added to the unified SALE page.'
-        : 'Product removed from SALE page. Product remains active in its original category.',
-      'info'
-    );
   };
 
   const updateSaleProduct = (productId: string, updates: Partial<Product>) => {
-    setProducts((prev) => {
-      const updated = prev.map((p) => (p.id === productId ? { ...p, ...updates } : p));
-      saveProductsToServer(updated).catch(() => {});
-      persistProductsCatalog(updated);
-      return updated;
-    });
+    void updateProduct(productId, updates);
   };
 
   const batchUpdateProducts = async (updatedProducts: Product[]): Promise<boolean> => {
-    setProducts(updatedProducts);
+    const res = await saveProductsToServerDetailed(updatedProducts);
+    if (!res.ok) {
+      showToast(res.error || 'Failed to save bulk product updates to server.', 'error');
+      return false;
+    }
+    const authoritativeList = Array.isArray(res.data) ? (res.data as Product[]) : updatedProducts;
+    setProducts(authoritativeList);
     try {
-      localStorage.setItem('roshis_products_v20', JSON.stringify(updatedProducts));
+      localStorage.setItem('roshis_products_v20', JSON.stringify(authoritativeList));
     } catch {}
-    persistProductsCatalog(updatedProducts);
-    const res = await saveProductsToServer(updatedProducts);
-    return res;
+    persistProductsCatalog(authoritativeList);
+    return true;
   };
 
-  const duplicateProduct = (id: string) => {
+  const duplicateProduct = async (id: string): Promise<SaveApiResult<Product>> => {
     const target = products.find((p) => p.id === id);
-    if (!target) return;
+    if (!target) return { ok: false, error: 'Product not found.' };
     const duplicated: Product = {
       ...target,
-      id: `prod-${Date.now().toString(36)}`,
+      id: `prod-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
       name: `${target.name} (Copy)`,
       sku: `${target.sku}-CP`,
       slug: `${target.slug}-copy-${Date.now().toString().slice(-4)}`,
       createdAt: new Date().toISOString(),
     };
-    setProducts((prev) => {
-      const updated = [duplicated, ...prev];
-      saveProductsToServer(updated).catch(() => {});
-      return updated;
-    });
-    showToast(`Duplicated "${target.name}".`);
+    const res = await saveSingleProductToServer(duplicated);
+    if (!res.ok) {
+      showToast(res.error || 'Failed to duplicate product on server.', 'error');
+      return { ok: false, error: res.error, status: res.status, quotaExceeded: res.quotaExceeded };
+    }
+    const authoritativeList = Array.isArray(res.data?.products)
+      ? (res.data!.products as Product[])
+      : [duplicated, ...products];
+    setProducts(authoritativeList);
+    try {
+      localStorage.setItem('roshis_products_v20', JSON.stringify(authoritativeList));
+    } catch {}
+    persistProductsCatalog(authoritativeList);
+    showToast(`Duplicated "${target.name}" and saved to server.`);
+    return { ok: true, data: duplicated };
   };
 
-  const deleteProduct = (id: string) => {
-    setProducts((prev) => {
-      const updated = prev.filter((p) => p.id !== id);
-      saveProductsToServer(updated).catch(() => {});
-      return updated;
-    });
-    showToast('Product removed from catalog.', 'info');
+  const deleteProduct = async (id: string): Promise<SaveApiResult<void>> => {
+    const res = await deleteSingleProductOnServer(id);
+    if (!res.ok) {
+      showToast(res.error || 'Failed to delete product from server database.', 'error');
+      return { ok: false, error: res.error, status: res.status, quotaExceeded: res.quotaExceeded };
+    }
+    const authoritativeList = Array.isArray(res.data?.products)
+      ? (res.data!.products as Product[])
+      : products.filter((p) => p.id !== id);
+    setProducts(authoritativeList);
+    try {
+      localStorage.setItem('roshis_products_v20', JSON.stringify(authoritativeList));
+    } catch {}
+    persistProductsCatalog(authoritativeList);
+    return { ok: true };
   };
 
-  const toggleProductArchive = (id: string) => {
-    setProducts((prev) => {
-      const updated = prev.map((p) => (p.id === id ? { ...p, isArchived: !p.isArchived } : p));
-      saveProductsToServer(updated).catch(() => {});
-      return updated;
-    });
-    showToast('Product archive status updated.');
+  const toggleProductArchive = async (id: string): Promise<SaveApiResult<Product>> => {
+    const target = products.find((p) => p.id === id);
+    if (!target) return { ok: false, error: 'Product not found.' };
+    const res = await updateProduct(id, { isArchived: !target.isArchived });
+    if (res.ok) {
+      showToast('Product archive status updated and saved.');
+    }
+    return res;
   };
 
   const updateOrderStatus = (orderId: string, status: OrderStatus, note?: string) => {
@@ -3804,33 +3895,65 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     showToast('Coupon deleted.', 'info');
   };
 
-  const updateStoreSettings = (newSettings: Partial<StoreSettings>) => {
+  const updateStoreSettings = async (
+    newSettings: Partial<StoreSettings>
+  ): Promise<SaveApiResult<StoreSettings>> => {
+    const merged: StoreSettings = {
+      ...storeSettings,
+      ...newSettings,
+      allowCashOnDelivery: true,
+      allowBankTransfer: false,
+      allowOnlineCard: false,
+      socialLinks: sanitizeSocialLinks({
+        ...(storeSettings.socialLinks || {}),
+        ...(newSettings.socialLinks || {}),
+      }),
+      categoryVisuals: {
+        ...(storeSettings.categoryVisuals || {}),
+        ...(newSettings.categoryVisuals || {}),
+      },
+    };
+
     let syncedMainImages: Record<string, string> | undefined;
     if (newSettings.categoryVisuals && typeof newSettings.categoryVisuals === 'object') {
-      setMainCategoryImages((prevMain) => {
-        const nextMain = { ...prevMain };
-        Object.entries(newSettings.categoryVisuals!).forEach(([k, val]) => {
-          const dept = normalizeDepartmentKey(k);
-          if (val?.image && !isLegacyOrStaleCategoryImage(val.image, { department: dept })) {
-            nextMain[dept] = val.image.trim();
-          }
-        });
-        syncedMainImages = nextMain;
-        try {
-          localStorage.setItem('roshis_main_category_images_v1', JSON.stringify(nextMain));
-        } catch {}
-        return nextMain;
+      const nextMain = { ...mainCategoryImages };
+      Object.entries(newSettings.categoryVisuals).forEach(([k, val]) => {
+        const dept = normalizeDepartmentKey(k);
+        if (val?.image && !isLegacyOrStaleCategoryImage(val.image, { department: dept })) {
+          nextMain[dept] = val.image.trim();
+        }
       });
+      syncedMainImages = nextMain;
     }
-    setStoreSettings((prev) => {
-      const merged = { ...prev, ...newSettings };
-      saveStoreStateToServer({
-        storeSettings: merged,
-        ...(syncedMainImages ? { mainCategoryImages: syncedMainImages } : {}),
-      }).catch(() => {});
-      return merged;
+
+    const res = await saveStoreStateToServerDetailed({
+      storeSettings: merged,
+      ...(syncedMainImages ? { mainCategoryImages: syncedMainImages } : {}),
     });
-    showToast('Store settings saved successfully.');
+
+    if (!res.ok) {
+      showToast(res.error || 'Failed to save Website Settings to server database.', 'error');
+      return { ok: false, error: res.error, status: res.status, quotaExceeded: res.quotaExceeded };
+    }
+
+    const serverSettings =
+      res.data?.storeSettings && typeof res.data.storeSettings === 'object'
+        ? { ...merged, ...res.data.storeSettings }
+        : merged;
+
+    setStoreSettings(serverSettings);
+    try {
+      localStorage.setItem('roshis_settings_v2', JSON.stringify(serverSettings));
+    } catch {}
+
+    if (syncedMainImages) {
+      setMainCategoryImages(syncedMainImages);
+      try {
+        localStorage.setItem('roshis_main_category_images_v1', JSON.stringify(syncedMainImages));
+      } catch {}
+    }
+
+    return { ok: true, data: serverSettings };
   };
 
   const updateHomepageTopBanner = (
@@ -3941,7 +4064,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     } catch (e) {
       console.warn('Failed to save size charts to localStorage:', e);
     }
-    if (!isServerHydratedRef.current) return;
+    if (!isServerHydratedRef.current || !isAdminSessionActive()) return;
     const timer = setTimeout(() => {
       saveStoreStateToServer({ sizeCharts }).catch(() => {});
     }, 600);
@@ -4247,6 +4370,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         toggleCouponActive,
         deleteCoupon,
         updateStoreSettings,
+        refreshStoreFromServer,
 
         womenCategoryVisuals,
         updateWomenCategoryVisual,

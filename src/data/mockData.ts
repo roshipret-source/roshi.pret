@@ -58,9 +58,9 @@ export const WOMEN_FABRIC_OPTIONS = [
 export type WomenFabric = (typeof WOMEN_FABRIC_OPTIONS)[number];
 
 export const INITIAL_STORE_SETTINGS: StoreSettings = {
-  announcementText: 'FREE DELIVERY ON ORDERS ABOVE PKR 5,000',
+  announcementText: 'FREE DELIVERY ON ORDERS ABOVE PKR 3,000',
   announcementEnabled: true,
-  freeShippingThreshold: 5000,
+  freeShippingThreshold: 3000,
   standardShippingFee: 250,
   instagramHandle: 'roshi.pret',
   socialLinks: {
@@ -75,8 +75,8 @@ export const INITIAL_STORE_SETTINGS: StoreSettings = {
   storeAddress: 'Gulberg III, M.M. Alam Road, Lahore, Pakistan',
   currencySymbol: 'PKR',
   allowCashOnDelivery: true,
-  allowBankTransfer: true,
-  allowOnlineCard: true,
+  allowBankTransfer: false,
+  allowOnlineCard: false,
   maintenanceMode: false,
   heroSliderDisplayOrder: 'admin',
   carouselAutoplay: true,

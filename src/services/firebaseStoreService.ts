@@ -319,15 +319,36 @@ export function deepCleanFirestoreData<T>(val: T): T {
   return result as T;
 }
 
+export interface FirestoreWriteResult {
+  ok: boolean;
+  error?: string;
+  quotaExceeded?: boolean;
+}
+
+export function invalidateFirestoreCaches(): void {
+  cachedStoreState = null;
+  cachedProductsCatalog = null;
+  inflightStoreStatePromise = null;
+  inflightProductsPromise = null;
+}
+
 /**
- * Saves global store state slices (storeSettings, hairCareSubcategories, banners, etc.) to Firestore
+ * Saves global store state slices to Firestore with explicit confirmation status
  */
-export async function saveStoreStateToFirestore(
+export async function saveStoreStateToFirestoreDetailed(
   stateUpdates: Record<string, any>,
   replaceDocument = false
-): Promise<boolean> {
-  if (!stateUpdates || typeof stateUpdates !== 'object') return false;
-  if (isFirestoreQuotaActive()) return false;
+): Promise<FirestoreWriteResult> {
+  if (!stateUpdates || typeof stateUpdates !== 'object') {
+    return { ok: false, error: 'Invalid store state payload.' };
+  }
+  if (isFirestoreQuotaActive()) {
+    return {
+      ok: false,
+      quotaExceeded: true,
+      error: 'Database daily free-tier quota limit reached. Please retry after quota resets (midnight Pacific).',
+    };
+  }
 
   try {
     const db = getFirestoreDb();
@@ -347,31 +368,49 @@ export async function saveStoreStateToFirestore(
         expiresAt: Date.now() + CACHE_TTL_MS,
       };
     }
-    return true;
-  } catch (err) {
-    if (!markFirestoreQuotaExceeded(err, 'saveStoreState')) {
+    return { ok: true };
+  } catch (err: any) {
+    const quota = markFirestoreQuotaExceeded(err, 'saveStoreState');
+    if (!quota) {
       console.warn('Failed to save store state to Firestore:', err);
     }
-    return false;
+    return {
+      ok: false,
+      quotaExceeded: quota,
+      error: quota
+        ? 'Database daily free-tier quota limit reached. Please retry after quota resets (midnight Pacific).'
+        : err?.message || 'Failed to save store state to database.',
+    };
   }
 }
 
 /**
- * Retrieves the global persistent store state from Cloud Firestore (with TTL cache & deduplication)
+ * Saves global store state slices (storeSettings, hairCareSubcategories, banners, etc.) to Firestore
  */
-export async function getStoreStateFromFirestore(): Promise<Record<string, any> | null> {
+export async function saveStoreStateToFirestore(
+  stateUpdates: Record<string, any>,
+  replaceDocument = false
+): Promise<boolean> {
+  const result = await saveStoreStateToFirestoreDetailed(stateUpdates, replaceDocument);
+  return result.ok;
+}
+
+/**
+ * Retrieves the global persistent store state from Cloud Firestore (with optional forceRefresh to bypass TTL cache)
+ */
+export async function getStoreStateFromFirestore(forceRefresh = false): Promise<Record<string, any> | null> {
   const now = Date.now();
-  if (cachedStoreState && now < cachedStoreState.expiresAt) {
+  if (!forceRefresh && cachedStoreState && now < cachedStoreState.expiresAt) {
     return cachedStoreState.data;
   }
   if (isFirestoreQuotaActive()) {
     return cachedStoreState?.data || null;
   }
-  if (inflightStoreStatePromise) {
+  if (!forceRefresh && inflightStoreStatePromise) {
     return inflightStoreStatePromise;
   }
 
-  inflightStoreStatePromise = (async () => {
+  const fetchPromise = (async () => {
     try {
       const db = getFirestoreDb();
       const storeStateDocRef = doc(db, 'store_state', 'main');
@@ -385,20 +424,33 @@ export async function getStoreStateFromFirestore(): Promise<Record<string, any> 
       }
       return cachedStoreState?.data || null;
     } finally {
-      inflightStoreStatePromise = null;
+      if (!forceRefresh) {
+        inflightStoreStatePromise = null;
+      }
     }
   })();
 
-  return inflightStoreStatePromise;
+  if (!forceRefresh) {
+    inflightStoreStatePromise = fetchPromise;
+  }
+  return fetchPromise;
 }
 
 // -------------------------------------------------------------
 // Persistent Products Catalog in Cloud Firestore
 // -------------------------------------------------------------
 
-export async function saveProductsToFirestore(products: any[]): Promise<boolean> {
-  if (!Array.isArray(products)) return false;
-  if (isFirestoreQuotaActive()) return false;
+export async function saveProductsToFirestoreDetailed(products: any[]): Promise<FirestoreWriteResult> {
+  if (!Array.isArray(products)) {
+    return { ok: false, error: 'Products payload must be an array.' };
+  }
+  if (isFirestoreQuotaActive()) {
+    return {
+      ok: false,
+      quotaExceeded: true,
+      error: 'Database daily free-tier quota limit reached. Please retry after quota resets (midnight Pacific).',
+    };
+  }
 
   try {
     const db = getFirestoreDb();
@@ -410,28 +462,40 @@ export async function saveProductsToFirestore(products: any[]): Promise<boolean>
       updatedAt: new Date().toISOString(),
     });
     cachedProductsCatalog = { data: cleanedProducts, expiresAt: Date.now() + CACHE_TTL_MS };
-    return true;
-  } catch (err) {
-    if (!markFirestoreQuotaExceeded(err, 'saveProducts')) {
+    return { ok: true };
+  } catch (err: any) {
+    const quota = markFirestoreQuotaExceeded(err, 'saveProducts');
+    if (!quota) {
       console.warn('Failed to save products to Firestore:', err);
     }
-    return false;
+    return {
+      ok: false,
+      quotaExceeded: quota,
+      error: quota
+        ? 'Database daily free-tier quota limit reached. Please retry after quota resets (midnight Pacific).'
+        : err?.message || 'Failed to save products to database.',
+    };
   }
 }
 
-export async function getProductsFromFirestore(): Promise<any[] | null> {
+export async function saveProductsToFirestore(products: any[]): Promise<boolean> {
+  const result = await saveProductsToFirestoreDetailed(products);
+  return result.ok;
+}
+
+export async function getProductsFromFirestore(forceRefresh = false): Promise<any[] | null> {
   const now = Date.now();
-  if (cachedProductsCatalog && now < cachedProductsCatalog.expiresAt) {
+  if (!forceRefresh && cachedProductsCatalog && now < cachedProductsCatalog.expiresAt) {
     return cachedProductsCatalog.data;
   }
   if (isFirestoreQuotaActive()) {
     return cachedProductsCatalog?.data || null;
   }
-  if (inflightProductsPromise) {
+  if (!forceRefresh && inflightProductsPromise) {
     return inflightProductsPromise;
   }
 
-  inflightProductsPromise = (async () => {
+  const fetchPromise = (async () => {
     try {
       const db = getFirestoreDb();
       const catalogDocRef = doc(db, 'store_state', 'products_catalog');
@@ -440,7 +504,7 @@ export async function getProductsFromFirestore(): Promise<any[] | null> {
       let loaded: any[] | null = null;
       if (snapshot.exists()) {
         const data = snapshot.data();
-        if (Array.isArray(data.products) && data.products.length > 0) {
+        if (Array.isArray(data.products)) {
           loaded = data.products;
         }
       }
@@ -452,11 +516,16 @@ export async function getProductsFromFirestore(): Promise<any[] | null> {
       }
       return cachedProductsCatalog?.data || null;
     } finally {
-      inflightProductsPromise = null;
+      if (!forceRefresh) {
+        inflightProductsPromise = null;
+      }
     }
   })();
 
-  return inflightProductsPromise;
+  if (!forceRefresh) {
+    inflightProductsPromise = fetchPromise;
+  }
+  return fetchPromise;
 }
 
 // -------------------------------------------------------------

@@ -154,6 +154,8 @@ export const AdminLoginView: React.FC<AdminLoginViewProps> = ({ onLoginSuccess }
       // Pre-fill login identifier
       setIdentifier(resetEmail.trim());
       setPassword(newPassword);
+      setLocalError(null);
+      clearAuthError();
       setTimeout(() => {
         handleCloseResetModal();
         showToast('Password updated. Please click Sign In to continue.', 'success');
@@ -244,7 +246,8 @@ export const AdminLoginView: React.FC<AdminLoginViewProps> = ({ onLoginSuccess }
                   value={identifier}
                   onChange={(e) => {
                     setIdentifier(e.target.value);
-                    if (errorMessage) setLocalError(null);
+                    if (localError) setLocalError(null);
+                    if (authError) clearAuthError();
                   }}
                   placeholder="Enter admin username or email"
                   className="w-full bg-[#110D0E] border border-stone-700 focus:border-[#C9AA72] focus:ring-1 focus:ring-[#C9AA72] rounded-xl pl-10 pr-4 py-2.5 text-sm text-white placeholder-stone-500 transition-all outline-none"
@@ -278,7 +281,8 @@ export const AdminLoginView: React.FC<AdminLoginViewProps> = ({ onLoginSuccess }
                   value={password}
                   onChange={(e) => {
                     setPassword(e.target.value);
-                    if (errorMessage) setLocalError(null);
+                    if (localError) setLocalError(null);
+                    if (authError) clearAuthError();
                   }}
                   placeholder="Enter administrator password"
                   className="w-full bg-[#110D0E] border border-stone-700 focus:border-[#C9AA72] focus:ring-1 focus:ring-[#C9AA72] rounded-xl pl-10 pr-10 py-2.5 text-sm text-white placeholder-stone-500 transition-all outline-none"

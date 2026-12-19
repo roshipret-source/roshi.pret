@@ -33,8 +33,14 @@ export const CartView: React.FC = () => {
     }
   };
 
-  const remainingForFreeShipping = Math.max(0, storeSettings.freeShippingThreshold - cartSubtotal);
-  const freeShippingProgress = Math.min(100, Math.round((cartSubtotal / storeSettings.freeShippingThreshold) * 100));
+  const freeThreshold = storeSettings.freeShippingThreshold ?? 3000;
+  const qualifiesForFreeShipping = cartSubtotal > freeThreshold;
+  const remainingForFreeShipping = qualifiesForFreeShipping
+    ? 0
+    : Math.max(0, freeThreshold + 1 - cartSubtotal);
+  const freeShippingProgress = qualifiesForFreeShipping
+    ? 100
+    : Math.min(99, Math.round((cartSubtotal / Math.max(1, freeThreshold + 1)) * 100));
 
   if (cart.length === 0) {
     return (
@@ -83,13 +89,13 @@ export const CartView: React.FC = () => {
         <div className="mb-8 p-4 bg-[#F5EFE6] border border-[#C9AA72]/40">
           <div className="flex items-center gap-2 mb-2 text-xs font-medium text-[#211C1D]">
             <Truck className="w-4 h-4 text-[#B91C1C]" />
-            {remainingForFreeShipping === 0 ? (
+            {qualifiesForFreeShipping ? (
               <span className="text-emerald-800 font-semibold">
                 Congratulations! You’ve unlocked FREE shipping all across Pakistan!
               </span>
             ) : (
               <span>
-                Add <strong className="font-mono text-[#B91C1C]">PKR {remainingForFreeShipping.toLocaleString()}</strong> more to get <strong>FREE delivery</strong> in Pakistan.
+                Add <strong className="font-mono text-[#B91C1C]">PKR {remainingForFreeShipping.toLocaleString()}</strong> more to get <strong>FREE delivery</strong> on orders above PKR {freeThreshold.toLocaleString()}.
               </span>
             )}
           </div>

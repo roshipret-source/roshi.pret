@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useStore } from '../../context/StoreContext';
 import { useAdminAuth } from '../../context/AdminAuthContext';
 import { Product, StoreCategory, Coupon, Review, OrderStatus } from '../../types';
+import type { SaveApiResult } from '../../utils/mediaStorage';
 import { AdminHeader } from './AdminHeader';
 import { AdminSidebar, AdminTab } from './AdminSidebar';
 import { DashboardHomeView } from './DashboardHomeView';
@@ -112,9 +113,11 @@ export const AdminDashboardView: React.FC = () => {
       title: 'Delete Product',
       itemName: product.name,
       message: 'Are you sure you want to delete this product from your store?',
-      onConfirm: () => {
-        deleteProduct(product.id);
-        showToast(`Product "${product.name}" deleted.`, 'info');
+      onConfirm: async () => {
+        const res = await deleteProduct(product.id);
+        if (res.ok) {
+          showToast(`Product "${product.name}" deleted permanently.`, 'info');
+        }
         closeDeleteModal();
       },
     });
@@ -162,15 +165,27 @@ export const AdminDashboardView: React.FC = () => {
     });
   };
 
-  // Product Save (Add or Edit)
-  const handleSaveProduct = (productData: any) => {
-    if (editingProduct) {
-      updateProduct(editingProduct.id, productData);
-      showToast(`Product "${productData.name}" updated successfully.`, 'success');
-    } else {
-      addProduct(productData);
-      showToast(`Product "${productData.name}" added to store.`, 'success');
+  // Product Save (Add or Edit) — awaits real server confirmation and updates existing IDs without duplicating
+  const handleSaveProduct = async (productData: any): Promise<SaveApiResult<Product>> => {
+    const existingId =
+      (typeof productData?.id === 'string' && productData.id.trim()) ||
+      editingProduct?.id ||
+      '';
+
+    const res = existingId
+      ? await updateProduct(existingId, productData)
+      : await addProduct(productData);
+
+    if (!res.ok) {
+      return res;
     }
+
+    showToast(
+      existingId
+        ? `Product "${productData.name}" updated and saved permanently to server.`
+        : `Product "${productData.name}" added and saved permanently to server.`,
+      'success'
+    );
     setEditingProduct(null);
 
     // Trigger Inventory Alert if stock is at or below threshold
@@ -189,6 +204,7 @@ export const AdminDashboardView: React.FC = () => {
         );
       }, 500);
     }
+    return res;
   };
 
   // Stock update in inventory
@@ -197,11 +213,14 @@ export const AdminDashboardView: React.FC = () => {
     const threshold = p?.lowStockThreshold ?? 3;
     const alertEnabled = p?.inventoryAlertEnabled !== false;
 
-    updateProduct(productId, {
+    void updateProduct(productId, {
       stock: newStock,
       availability: newStock > 0 ? (newStock <= threshold ? 'low_stock' : 'in_stock') : 'out_of_stock',
+    }).then((res) => {
+      if (res.ok) {
+        showToast(`Stock updated permanently for ${p?.name || 'item'}.`, 'success');
+      }
     });
-    showToast(`Stock updated for ${p?.name || 'item'}.`, 'success');
 
     if (alertEnabled && newStock <= threshold) {
       setTimeout(() => {
@@ -361,9 +380,12 @@ export const AdminDashboardView: React.FC = () => {
           {activeTab === 'homepage' && (
             <AdminHomepageEditorView
               settings={storeSettings}
-              onUpdateSettings={(up) => {
-                updateStoreSettings(up);
-                showToast('Homepage updated successfully.', 'success');
+              onUpdateSettings={async (up) => {
+                const res = await updateStoreSettings(up);
+                if (res.ok) {
+                  showToast('Homepage updated and saved permanently.', 'success');
+                }
+                return res;
               }}
               products={products}
               onSelectTab={handleSelectTab}
@@ -439,9 +461,12 @@ export const AdminDashboardView: React.FC = () => {
           {activeTab === 'settings' && (
             <AdminSettingsView
               settings={storeSettings}
-              onUpdateSettings={(st) => {
-                updateStoreSettings(st);
-                showToast('Settings saved successfully.', 'success');
+              onUpdateSettings={async (st) => {
+                const res = await updateStoreSettings(st);
+                if (res.ok) {
+                  showToast('Saved Successfully — Website Settings are now live.', 'success');
+                }
+                return res;
               }}
             />
           )}

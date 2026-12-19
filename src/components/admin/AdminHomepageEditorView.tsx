@@ -38,7 +38,7 @@ import {
 
 interface AdminHomepageEditorViewProps {
   settings: StoreSettings;
-  onUpdateSettings: (settings: Partial<StoreSettings>) => void;
+  onUpdateSettings: (settings: Partial<StoreSettings>) => Promise<{ ok: boolean; error?: string }> | void;
   products: Product[];
   onSelectTab: (tab: any) => void;
 }
@@ -87,7 +87,7 @@ export const AdminHomepageEditorView: React.FC<AdminHomepageEditorViewProps> = (
 
   // --- 2. Announcement Bar Form State ---
   const [announcementText, setAnnouncementText] = useState<string>(
-    settings.announcementText || 'Complimentary Shipping Across Pakistan on Orders Above PKR 5,000'
+    settings.announcementText || 'Complimentary Shipping Across Pakistan on Orders Above PKR 3,000'
   );
   const [announcementEnabled, setAnnouncementEnabled] = useState<boolean>(
     settings.announcementEnabled ?? true
@@ -273,42 +273,43 @@ export const AdminHomepageEditorView: React.FC<AdminHomepageEditorViewProps> = (
     settings.whyRoshisTitle || 'WHY SHOP ROSHI’S?'
   );
 
-  // Save Handlers
-  const handleSaveLogo = () => {
-    onUpdateSettings({
-      customBrandLogoUrl: logoUrl.trim() || undefined,
-      brandTagline: brandTagline.trim() || undefined,
+  // Save Handlers (await real server confirmation before closing modal)
+  const handleSaveLogo = async () => {
+    const res = await onUpdateSettings({
+      customBrandLogoUrl: logoUrl.trim(),
+      brandTagline: brandTagline.trim(),
       customBrandLogoHeight: logoHeight,
     });
-    showToast('Store logo and branding saved successfully!', 'success');
+    if (res && res.ok === false) return;
     setActiveSection(null);
   };
 
-  const handleSaveAnnouncement = () => {
-    onUpdateSettings({
+  const handleSaveAnnouncement = async () => {
+    const res = await onUpdateSettings({
       announcementText: announcementText.trim(),
       announcementEnabled,
       announcementBadge: announcementBadge.trim(),
       announcementLink: announcementLink.trim(),
     });
-    showToast('Announcement Bar updated successfully!', 'success');
+    if (res && res.ok === false) return;
     setActiveSection(null);
   };
 
-  const handleSaveHeroSlider = () => {
-    onUpdateSettings({ heroSliderDisplayOrder: sliderDisplayOrder });
+  const handleSaveHeroSlider = async () => {
+    const res = await onUpdateSettings({ heroSliderDisplayOrder: sliderDisplayOrder });
+    if (res && res.ok === false) return;
     // Update individual banners in store
     heroSlides.forEach((slide) => {
       updateHomepageTopBanner(slide.id, slide);
     });
-    showToast('Hero slides and banners updated permanently!', 'success');
     setActiveSection(null);
   };
 
   const handleSaveCategoryVisuals = async () => {
-    onUpdateSettings({
+    const res = await onUpdateSettings({
       categoryVisuals: categoryVisualsForm,
     });
+    if (res && res.ok === false) return;
     // Keep mainCategoryImages in sync with edited homepage cards
     await Promise.all(
       Object.entries(categoryVisualsForm).map(([deptKey, val]) => {
@@ -318,27 +319,27 @@ export const AdminHomepageEditorView: React.FC<AdminHomepageEditorViewProps> = (
         return Promise.resolve();
       })
     );
-    showToast('Category display visuals updated successfully!', 'success');
     setActiveSection(null);
   };
 
-  const handleSaveNewArrivals = () => {
-    onUpdateSettings({
+  const handleSaveNewArrivals = async () => {
+    const res = await onUpdateSettings({
       newArrivalsBadge: newArrivalsBadge.trim(),
       newArrivalsTitle: newArrivalsTitle.trim(),
       newArrivalsSubtitle: newArrivalsSubtitle.trim(),
       newArrivalsBannerImage: newArrivalsBannerImage.trim(),
     });
-    showToast('New Arrivals section visuals saved!', 'success');
+    if (res && res.ok === false) return;
     setActiveSection(null);
   };
 
-  const handleSaveCollections = () => {
-    onUpdateSettings({
+  const handleSaveCollections = async () => {
+    const res = await onUpdateSettings({
       collectionsBadge: collectionsBadge.trim(),
       collectionsTitle: collectionsTitle.trim(),
       collectionsSubtitle: collectionsSubtitle.trim(),
     });
+    if (res && res.ok === false) return;
     if (editingCollectionCard) {
       updateCollection(editingCollectionCard.id, {
         title: editingCollectionCard.title,
@@ -347,18 +348,17 @@ export const AdminHomepageEditorView: React.FC<AdminHomepageEditorViewProps> = (
         image: editingCollectionCard.image,
       });
     }
-    showToast('Explore Collections section visuals saved!', 'success');
     setActiveSection(null);
   };
 
-  const handleSaveBestsellers = () => {
-    onUpdateSettings({
+  const handleSaveBestsellers = async () => {
+    const res = await onUpdateSettings({
       bestsellersBadge: bestsellersBadge.trim(),
       bestsellersTitle: bestsellersTitle.trim(),
       bestsellersSubtitle: bestsellersSubtitle.trim(),
       bestsellersBannerImage: bestsellersBannerImage.trim(),
     });
-    showToast('Bestsellers section visuals saved!', 'success');
+    if (res && res.ok === false) return;
     setActiveSection(null);
   };
 
@@ -377,12 +377,12 @@ export const AdminHomepageEditorView: React.FC<AdminHomepageEditorViewProps> = (
     setActiveSection(null);
   };
 
-  const handleSaveWhyRoshis = () => {
-    onUpdateSettings({
+  const handleSaveWhyRoshis = async () => {
+    const res = await onUpdateSettings({
       whyRoshisBadge: whyRoshisBadge.trim(),
       whyRoshisTitle: whyRoshisTitle.trim(),
     });
-    showToast('Why ROSHI’S trust pillars section saved!', 'success');
+    if (res && res.ok === false) return;
     setActiveSection(null);
   };
 
@@ -716,20 +716,6 @@ export const AdminHomepageEditorView: React.FC<AdminHomepageEditorViewProps> = (
               </p>
             </div>
 
-            {/* Direct Image URL Option (Optional) */}
-            <div className="space-y-1">
-              <label className="block text-xs font-bold text-stone-700">
-                Direct Image URL (Alternative)
-              </label>
-              <input
-                type="url"
-                value={logoUrl}
-                onChange={(e) => setLogoUrl(e.target.value)}
-                placeholder="https://.../brand-logo.png"
-                className="w-full px-3.5 py-2.5 bg-stone-50 border border-stone-300 rounded-xl text-sm focus:bg-white focus:border-[#C9AA72] outline-hidden"
-              />
-            </div>
-
             {/* Reset to Default Button */}
             {logoUrl && (
               <button
@@ -831,7 +817,7 @@ export const AdminHomepageEditorView: React.FC<AdminHomepageEditorViewProps> = (
                 rows={2}
                 value={announcementText}
                 onChange={(e) => setAnnouncementText(e.target.value)}
-                placeholder="Complimentary Shipping Across Pakistan on Orders Above PKR 5,000"
+                placeholder="Complimentary Shipping Across Pakistan on Orders Above PKR 3,000"
                 className="w-full px-3.5 py-2.5 bg-stone-50 border border-stone-300 rounded-xl text-sm focus:bg-white focus:border-[#C9AA72] outline-hidden resize-none"
               />
             </div>

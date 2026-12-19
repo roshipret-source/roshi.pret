@@ -70,6 +70,7 @@ export const ProductDetailView: React.FC = () => {
     recentlyViewedIds,
     addToRecentlyViewed,
     clearRecentlyViewed,
+    storeSettings,
   } = useStore();
 
   const product = products.find((p) => p.id === selectedProductId) || products[0];
@@ -1229,7 +1230,7 @@ export const ProductDetailView: React.FC = () => {
               <div className="flex flex-col items-center">
                 <Truck className="w-4 h-4 text-[#B91C1C] mb-1" />
                 <span className="text-[10px] uppercase font-semibold text-[#211C1D]">Free Delivery</span>
-                <span className="text-[9px] text-stone-500">Above PKR 5,000</span>
+                <span className="text-[9px] text-stone-500">Above PKR {(storeSettings.freeShippingThreshold ?? 3000).toLocaleString()}</span>
               </div>
               <div className="flex flex-col items-center">
                 <RotateCcw className="w-4 h-4 text-[#B91C1C] mb-1" />
@@ -1318,7 +1319,7 @@ export const ProductDetailView: React.FC = () => {
                   <div className="pb-4 text-stone-600 space-y-2 leading-relaxed font-sans">
                     <p>• Standard courier delivery in Lahore, Karachi, and Islamabad within 2-3 working days.</p>
                     <p>• Rest of Pakistan delivered within 3-5 working days via TCS, Call Courier, and Leopards.</p>
-                    <p>• Free shipping automatically applies on all orders exceeding PKR 5,000.</p>
+                    <p>• Free shipping automatically applies on all orders above PKR {(storeSettings.freeShippingThreshold ?? 3000).toLocaleString()}.</p>
                   </div>
                 )}
               </div>

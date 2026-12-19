@@ -13,6 +13,7 @@ export const CheckoutView: React.FC = () => {
     cartDiscount,
     cartTotal,
     appliedCoupon,
+    storeSettings,
     placeOrder,
     navigate,
   } = useStore();
@@ -29,8 +30,9 @@ export const CheckoutView: React.FC = () => {
     notes: '',
   });
 
-  const [paymentMethod, setPaymentMethod] = useState<'cod' | 'bank_transfer' | 'card'>('cod');
+  const [paymentMethod, setPaymentMethod] = useState<'cod'>('cod');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
 
   // If cart is empty, redirect
@@ -66,14 +68,16 @@ export const CheckoutView: React.FC = () => {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setSubmitError(null);
     if (!validateForm()) return;
 
     setIsSubmitting(true);
     try {
-      await placeOrder(formData, paymentMethod);
+      await placeOrder(formData, 'cod');
       navigate('order-success');
-    } catch (err) {
+    } catch (err: any) {
       console.error('Order error:', err);
+      setSubmitError(err?.message || 'Could not place your order. Please try again.');
     } finally {
       setIsSubmitting(false);
     }
@@ -292,14 +296,8 @@ export const CheckoutView: React.FC = () => {
               </div>
 
               <div className="space-y-3">
-                {/* Cash on Delivery */}
-                <label
-                  className={`block p-4 border cursor-pointer transition-colors ${
-                    paymentMethod === 'cod'
-                      ? 'border-[#B91C1C] bg-[#F5EFE6]/60'
-                      : 'border-stone-300 bg-white hover:border-stone-400'
-                  }`}
-                >
+                {/* Cash on Delivery — Only Active Method */}
+                <label className="block p-4 border border-[#B91C1C] bg-[#F5EFE6]/60 cursor-pointer transition-colors">
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-3">
                       <input
@@ -317,104 +315,95 @@ export const CheckoutView: React.FC = () => {
                       </div>
                     </div>
                     <span className="text-[10px] uppercase tracking-wider text-emerald-800 font-semibold px-2 py-0.5 bg-emerald-100">
-                      Most Popular
+                      Active
                     </span>
                   </div>
-                  {paymentMethod === 'cod' && (
-                    <p className="text-xs text-stone-600 mt-3 pt-3 border-t border-stone-200 leading-relaxed font-sans">
-                      Pay cash directly to the courier rider upon delivery of your parcel at your doorstep. Please keep the exact amount ready.
-                    </p>
-                  )}
+                  <p className="text-xs text-stone-600 mt-3 pt-3 border-t border-stone-200 leading-relaxed font-sans">
+                    Pay cash directly to the courier rider upon delivery of your parcel at your doorstep. Please keep the exact amount ready.
+                  </p>
                 </label>
 
-                {/* Direct Bank Transfer */}
-                <label
-                  className={`block p-4 border cursor-pointer transition-colors ${
-                    paymentMethod === 'bank_transfer'
-                      ? 'border-[#B91C1C] bg-[#F5EFE6]/60'
-                      : 'border-stone-300 bg-white hover:border-stone-400'
-                  }`}
+                {/* Direct Bank Transfer — Disabled */}
+                <div
+                  aria-disabled="true"
+                  className="block p-4 border border-stone-200 bg-stone-100/80 opacity-60 cursor-not-allowed select-none"
                 >
-                  <div className="flex items-center gap-3">
-                    <input
-                      type="radio"
-                      name="paymentMethod"
-                      checked={paymentMethod === 'bank_transfer'}
-                      onChange={() => setPaymentMethod('bank_transfer')}
-                      className="text-[#B91C1C] focus:ring-[#B91C1C]"
-                    />
-                    <div className="flex items-center gap-2">
-                      <CreditCard className="w-4 h-4 text-[#B91C1C]" />
-                      <span className="text-xs font-semibold text-[#211C1D]">
-                        Direct Bank Transfer (1Link / Raast)
-                      </span>
-                    </div>
-                  </div>
-                  {paymentMethod === 'bank_transfer' && (
-                    <div className="text-xs text-stone-600 mt-3 pt-3 border-t border-stone-200 space-y-1 font-sans">
-                      <p className="font-semibold text-[#211C1D]">ROSHI’S Fashion Atelier Bank Details:</p>
-                      <p>Bank: Meezan Bank Ltd (Gulberg Branch, Lahore)</p>
-                      <p>Title: ROSHI’S APPAREL PRIVATE LIMITED</p>
-                      <p className="font-mono text-[#B91C1C]">IBAN: PK64MEZN0001090104829102</p>
-                      <p className="text-[11px] text-stone-500">
-                        Transfer the order total and send your receipt screenshot to our WhatsApp helpline (+92 307 8889147) along with your Order ID.
-                      </p>
-                    </div>
-                  )}
-                </label>
-
-                {/* Online Card Gateway Architecture */}
-                <label
-                  className={`block p-4 border cursor-pointer transition-colors ${
-                    paymentMethod === 'card'
-                      ? 'border-[#B91C1C] bg-[#F5EFE6]/60'
-                      : 'border-stone-300 bg-white hover:border-stone-400'
-                  }`}
-                >
-                  <div className="flex items-center gap-3">
-                    <input
-                      type="radio"
-                      name="paymentMethod"
-                      checked={paymentMethod === 'card'}
-                      onChange={() => setPaymentMethod('card')}
-                      className="text-[#B91C1C] focus:ring-[#B91C1C]"
-                    />
-                    <div className="flex items-center gap-2">
-                      <ShieldCheck className="w-4 h-4 text-[#B91C1C]" />
-                      <span className="text-xs font-semibold text-[#211C1D]">
-                        Credit / Debit Card (Visa, MasterCard, PayPak)
-                      </span>
-                    </div>
-                  </div>
-                  {paymentMethod === 'card' && (
-                    <div className="text-xs text-stone-600 mt-3 pt-3 border-t border-stone-200 space-y-3 font-sans">
-                      <p className="text-[11px] text-stone-600">
-                        Secure gateway test mode active. No charges will be made.
-                      </p>
-                      <div className="grid grid-cols-2 gap-2">
-                        <input
-                          type="text"
-                          placeholder="Card Number (4000 1234 5678 9010)"
-                          className="col-span-2 px-3 py-2 bg-white border border-stone-300 font-mono text-xs"
-                          defaultValue="4242 •••• •••• 4242"
-                        />
-                        <input
-                          type="text"
-                          placeholder="MM/YY"
-                          className="px-3 py-2 bg-white border border-stone-300 font-mono text-xs"
-                          defaultValue="08/28"
-                        />
-                        <input
-                          type="text"
-                          placeholder="CVC"
-                          className="px-3 py-2 bg-white border border-stone-300 font-mono text-xs"
-                          defaultValue="789"
-                        />
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-3">
+                      <input
+                        type="radio"
+                        name="paymentMethod"
+                        checked={false}
+                        disabled
+                        readOnly
+                        className="cursor-not-allowed"
+                      />
+                      <div className="flex items-center gap-2">
+                        <CreditCard className="w-4 h-4 text-stone-400" />
+                        <span className="text-xs font-semibold text-stone-500">
+                          Direct Bank Transfer (1Link / Raast)
+                        </span>
                       </div>
                     </div>
-                  )}
-                </label>
+                    <span className="text-[10px] uppercase tracking-wider text-stone-600 font-semibold px-2 py-0.5 bg-stone-200">
+                      Unavailable
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-stone-500 mt-2 pl-7 font-sans">
+                    Currently disabled. Please use Cash on Delivery (COD).
+                  </p>
+                </div>
+
+                {/* Credit / Debit Card — Disabled */}
+                <div
+                  aria-disabled="true"
+                  className="block p-4 border border-stone-200 bg-stone-100/80 opacity-60 cursor-not-allowed select-none"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-3">
+                      <input
+                        type="radio"
+                        name="paymentMethod"
+                        checked={false}
+                        disabled
+                        readOnly
+                        className="cursor-not-allowed"
+                      />
+                      <div className="flex items-center gap-2">
+                        <ShieldCheck className="w-4 h-4 text-stone-400" />
+                        <span className="text-xs font-semibold text-stone-500">
+                          Credit / Debit Card (Visa, MasterCard, PayPak)
+                        </span>
+                      </div>
+                    </div>
+                    <span className="text-[10px] uppercase tracking-wider text-stone-600 font-semibold px-2 py-0.5 bg-stone-200">
+                      Unavailable
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-stone-500 mt-2 pl-7 font-sans">
+                    Currently disabled. Please use Cash on Delivery (COD).
+                  </p>
+                </div>
               </div>
+              {submitError && (
+                <div
+                  role="alert"
+                  className="mt-4 p-3 bg-red-50 border border-red-200 text-xs text-red-700 font-medium"
+                >
+                  {submitError}
+                </div>
+              )}
+              {cartSubtotal > (storeSettings.freeShippingThreshold ?? 3000) ? (
+                <p className="mt-3 text-[11px] text-emerald-700 font-medium flex items-center gap-1.5">
+                  <Truck className="w-3.5 h-3.5" />
+                  Free delivery applied (order above PKR {(storeSettings.freeShippingThreshold ?? 3000).toLocaleString()}).
+                </p>
+              ) : (
+                <p className="mt-3 text-[11px] text-stone-500 flex items-center gap-1.5">
+                  <Truck className="w-3.5 h-3.5" />
+                  Standard delivery PKR {(storeSettings.standardShippingFee ?? 250).toLocaleString()} — free on orders above PKR {(storeSettings.freeShippingThreshold ?? 3000).toLocaleString()}.
+                </p>
+              )}
             </div>
 
           </div>

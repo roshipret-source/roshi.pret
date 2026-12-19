@@ -33,7 +33,7 @@ export interface ChatMessage {
 const INITIAL_GREETING: ChatMessage = {
   id: 'msg-welcome',
   sender: 'assistant',
-  text: `Hello! I am **ROSHI'S Atelier AI Concierge**.\n\nI can assist you with real-time answers regarding:\n- 📦 **Shipping:** Delivery times across Pakistan & Flat Rs. 200 / Free delivery over Rs. 3,500.\n- 🔄 **Returns & Exchanges:** Our 7-day policy & free size exchanges.\n- 👗 **Product & Sizing:** Fabrics (Raw Silk, Lawn, Chiffon), size charts & bespoke tailoring.\n- 🚚 **Order Tracking:** Checking your live package status.\n\nHow can I help you today?`,
+  text: `Hello! I am **ROSHI'S Atelier AI Concierge**.\n\nI can assist you with real-time answers regarding:\n- 📦 **Shipping:** Delivery times across Pakistan & Flat Rs. 250 / Free delivery above Rs. 3,000.\n- 💵 **Payment:** Cash on Delivery (COD) only.\n- 🔄 **Returns & Exchanges:** Our 7-day policy & free size exchanges.\n- 👗 **Product & Sizing:** Fabrics (Raw Silk, Lawn, Chiffon), size charts & bespoke tailoring.\n- 🚚 **Order Tracking:** Checking your live package status.\n\nHow can I help you today?`,
   timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
   quickActions: [
     { label: '📦 Shipping Rates', query: 'What are your shipping rates and delivery times across Pakistan?' },
@@ -152,7 +152,7 @@ export const LiveSupportChatWidget: React.FC = () => {
       const fallbackReply: ChatMessage = {
         id: `msg-fallback-${Date.now()}`,
         sender: 'assistant',
-        text: `Thank you for reaching out to **ROSHI'S Concierge**!\n\n- **Shipping:** 1–3 days in major cities across Pakistan (Rs. 200 flat, Free above Rs. 3,500).\n- **Returns:** 7-day hassle-free exchange for any unworn items.\n- **Live Agent:** Connect directly with our concierge team on WhatsApp (+92 308 7779147).`,
+        text: `Thank you for reaching out to **ROSHI'S Concierge**!\n\n- **Shipping:** 1–3 days in major cities across Pakistan (Rs. 250 flat, Free above Rs. 3,000).\n- **Payment:** Cash on Delivery (COD) only.\n- **Returns:** 7-day hassle-free exchange for any unworn items.\n- **Live Agent:** Connect directly with our concierge team on WhatsApp (+92 308 7779147).`,
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         quickActions: [
           { label: '💬 Chat on WhatsApp', action: 'whatsapp' },

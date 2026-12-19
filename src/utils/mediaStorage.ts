@@ -26,6 +26,7 @@ import {
   OptimizedImageBundle,
 } from './imageCompressor';
 import { registerResponsiveImageVariants } from './responsiveImages';
+import { getAdminRequestHeaders, notifyStorefrontSync } from './adminAuthBridge';
 
 export { formatFileSize, formatOptimizationNotice };
 export type { ImageOptimizationProfile, ImageOptimizationSummary };
@@ -981,16 +982,35 @@ export async function uploadMediaPermanently(
   throw new Error('Server returned empty file URL');
 }
 
+export interface SaveApiResult<T = any> {
+  ok: boolean;
+  error?: string;
+  status?: number;
+  quotaExceeded?: boolean;
+  data?: T;
+}
+
+async function safeJson(res: Response): Promise<Record<string, any> | null> {
+  try {
+    return (await res.json()) as Record<string, any>;
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Fetch permanent products catalog from the server and Cloud Firestore
+ * Fetch permanent products catalog from the server (no-store) with Cloud Firestore fallback
  */
 export async function fetchProductsFromServer(): Promise<any[] | null> {
-  // 1. Try server API
+  // 1. Try authoritative server API with cache busting
   try {
-    const res = await fetch('/api/products');
+    const res = await fetch(`/api/products?t=${Date.now()}`, {
+      cache: 'no-store',
+      headers: { 'Cache-Control': 'no-cache' },
+    });
     if (res.ok) {
-      const data = await res.json();
-      if (data && data.success && Array.isArray(data.products) && data.products.length > 0) {
+      const data = await safeJson(res);
+      if (data && data.success && Array.isArray(data.products)) {
         return data.products;
       }
     }
@@ -998,10 +1018,10 @@ export async function fetchProductsFromServer(): Promise<any[] | null> {
     console.warn('Unable to load products from server endpoint, checking Cloud Firestore...', err);
   }
 
-  // 2. Fallback to Cloud Firestore
+  // 2. Fallback to direct Cloud Firestore only if server API is unreachable
   try {
-    const fromFirestore = await getProductsFromFirestore();
-    if (Array.isArray(fromFirestore) && fromFirestore.length > 0) {
+    const fromFirestore = await getProductsFromFirestore(true);
+    if (Array.isArray(fromFirestore)) {
       return fromFirestore;
     }
   } catch (firestoreErr) {
@@ -1012,36 +1032,180 @@ export async function fetchProductsFromServer(): Promise<any[] | null> {
 }
 
 /**
- * Save products catalog permanently to server disk storage and Cloud Firestore
+ * Save products catalog permanently to server & Cloud Firestore with real error reporting
  */
-export async function saveProductsToServer(products: any[]): Promise<boolean> {
-  if (!Array.isArray(products) || products.length === 0) return false;
+export async function saveProductsToServerDetailed(products: any[]): Promise<SaveApiResult<any[]>> {
+  if (!Array.isArray(products)) {
+    return { ok: false, error: 'Products list must be an array.' };
+  }
 
   try {
     const res = await fetch('/api/products', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      headers: getAdminRequestHeaders(true),
       body: JSON.stringify({ products }),
     });
-    if (res.ok) {
-      return true;
+    const data = await safeJson(res);
+    if (res.ok && data?.success) {
+      notifyStorefrontSync('products');
+      return { ok: true, status: res.status, data: data.products };
     }
+    return {
+      ok: false,
+      status: res.status,
+      quotaExceeded: Boolean(data?.quotaExceeded || res.status === 429),
+      error:
+        data?.error ||
+        (res.status === 401
+          ? 'Admin sign-in is required to save products. Please log in again.'
+          : `Failed to save products (HTTP ${res.status}).`),
+    };
   } catch {
-    // Fallback to direct Firestore below on static deployments
+    // Fallback to direct Firestore only on network failure (static hosting)
+    const fallbackOk = await saveProductsToFirestore(products);
+    if (fallbackOk) {
+      notifyStorefrontSync('products');
+      return { ok: true, data: products };
+    }
+    return {
+      ok: false,
+      error: 'Unable to reach the server database to save products. Please check your connection and try again.',
+    };
   }
+}
 
-  return saveProductsToFirestore(products);
+export async function saveProductsToServer(products: any[]): Promise<boolean> {
+  const res = await saveProductsToServerDetailed(products);
+  return res.ok;
+}
+
+export async function saveSingleProductToServer(product: any): Promise<SaveApiResult<{ savedProduct?: any; products?: any[] }>> {
+  if (!product || typeof product !== 'object') {
+    return { ok: false, error: 'Invalid product payload.' };
+  }
+  try {
+    const res = await fetch('/api/products', {
+      method: 'POST',
+      credentials: 'include',
+      headers: getAdminRequestHeaders(true),
+      body: JSON.stringify({ product }),
+    });
+    const data = await safeJson(res);
+    if (res.ok && data?.success) {
+      notifyStorefrontSync('products');
+      return {
+        ok: true,
+        status: res.status,
+        data: { savedProduct: data.savedProduct || product, products: data.products },
+      };
+    }
+    return {
+      ok: false,
+      status: res.status,
+      quotaExceeded: Boolean(data?.quotaExceeded || res.status === 429),
+      error:
+        data?.error ||
+        (res.status === 401
+          ? 'Admin sign-in is required to save products. Please log in again.'
+          : `Failed to save product (HTTP ${res.status}).`),
+    };
+  } catch {
+    return {
+      ok: false,
+      error: 'Network error while saving product to the server database. Please try again.',
+    };
+  }
+}
+
+export async function updateSingleProductOnServer(
+  id: string,
+  updates: Record<string, any>
+): Promise<SaveApiResult<{ product?: any; products?: any[] }>> {
+  if (!id || !updates || typeof updates !== 'object') {
+    return { ok: false, error: 'Invalid product update payload.' };
+  }
+  try {
+    const res = await fetch(`/api/products/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      credentials: 'include',
+      headers: getAdminRequestHeaders(true),
+      body: JSON.stringify(updates),
+    });
+    const data = await safeJson(res);
+    if (res.ok && data?.success) {
+      notifyStorefrontSync('products');
+      return {
+        ok: true,
+        status: res.status,
+        data: { product: data.product, products: data.products },
+      };
+    }
+    return {
+      ok: false,
+      status: res.status,
+      quotaExceeded: Boolean(data?.quotaExceeded || res.status === 429),
+      error:
+        data?.error ||
+        (res.status === 401
+          ? 'Admin sign-in is required to update products. Please log in again.'
+          : `Failed to update product (HTTP ${res.status}).`),
+    };
+  } catch {
+    return {
+      ok: false,
+      error: 'Network error while updating product on the server database. Please try again.',
+    };
+  }
+}
+
+export async function deleteSingleProductOnServer(
+  id: string
+): Promise<SaveApiResult<{ products?: any[] }>> {
+  if (!id) {
+    return { ok: false, error: 'Product ID is required.' };
+  }
+  try {
+    const res = await fetch(`/api/products/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      credentials: 'include',
+      headers: getAdminRequestHeaders(false),
+    });
+    const data = await safeJson(res);
+    if (res.ok && data?.success) {
+      notifyStorefrontSync('products');
+      return { ok: true, status: res.status, data: { products: data.products } };
+    }
+    return {
+      ok: false,
+      status: res.status,
+      quotaExceeded: Boolean(data?.quotaExceeded || res.status === 429),
+      error:
+        data?.error ||
+        (res.status === 401
+          ? 'Admin sign-in is required to delete products. Please log in again.'
+          : `Failed to delete product (HTTP ${res.status}).`),
+    };
+  } catch {
+    return {
+      ok: false,
+      error: 'Network error while deleting product from the server database. Please try again.',
+    };
+  }
 }
 
 /**
- * Fetch permanent store state (categories, collections, banners, herbalSettings, orders) from server and Cloud Firestore fallback
+ * Fetch permanent store state (no-store) from server with Cloud Firestore fallback
  */
 export async function fetchStoreStateFromServer(): Promise<Record<string, any> | null> {
-  // 1. Fetch from server API (which already merges authoritative Firestore & local disk with caching)
+  // 1. Fetch from authoritative server API with cache busting
   try {
-    const res = await fetch('/api/store-state');
+    const res = await fetch(`/api/store-state?t=${Date.now()}`, {
+      cache: 'no-store',
+      headers: { 'Cache-Control': 'no-cache' },
+    });
     if (res.ok) {
-      const data = await res.json();
+      const data = await safeJson(res);
       if (data && data.success && data.state && typeof data.state === 'object' && Object.keys(data.state).length > 0) {
         return data.state;
       }
@@ -1050,9 +1214,9 @@ export async function fetchStoreStateFromServer(): Promise<Record<string, any> |
     console.warn('Unable to load store state from server API:', err);
   }
 
-  // 2. Fallback to direct Cloud Firestore only if server API is unavailable or empty
+  // 2. Fallback to direct Cloud Firestore only if server API is unavailable
   try {
-    const firestoreState = await getStoreStateFromFirestore();
+    const firestoreState = await getStoreStateFromFirestore(true);
     if (firestoreState && typeof firestoreState === 'object') {
       return firestoreState;
     }
@@ -1064,25 +1228,98 @@ export async function fetchStoreStateFromServer(): Promise<Record<string, any> |
 }
 
 /**
- * Save updated store state slices permanently to server disk storage (with Cloud Firestore fallback on static hosting)
+ * Save updated store state slices permanently to server & Cloud Firestore with honest error reporting
  */
-export async function saveStoreStateToServer(stateUpdates: Record<string, any>): Promise<boolean> {
-  if (!stateUpdates || typeof stateUpdates !== 'object') return false;
+export async function saveStoreStateToServerDetailed(
+  stateUpdates: Record<string, any>
+): Promise<SaveApiResult<Record<string, any>>> {
+  if (!stateUpdates || typeof stateUpdates !== 'object') {
+    return { ok: false, error: 'Invalid settings payload.' };
+  }
 
   try {
     const res = await fetch('/api/store-state', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      headers: getAdminRequestHeaders(true),
       body: JSON.stringify(stateUpdates),
     });
-    if (res.ok) {
-      return true;
+    const data = await safeJson(res);
+    if (res.ok && data?.success) {
+      notifyStorefrontSync('store-state');
+      return { ok: true, status: res.status, data: data.state };
     }
+    return {
+      ok: false,
+      status: res.status,
+      quotaExceeded: Boolean(data?.quotaExceeded || res.status === 429),
+      error:
+        data?.error ||
+        (res.status === 401
+          ? 'Admin sign-in is required to save settings. Please log in again.'
+          : `Failed to save changes (HTTP ${res.status}).`),
+    };
   } catch {
-    // Fallback to direct Firestore below on static deployments
+    // Fallback to direct Firestore only on network failure (static hosting)
+    const fallbackOk = await saveStoreStateToFirestore(stateUpdates);
+    if (fallbackOk) {
+      notifyStorefrontSync('store-state');
+      return { ok: true, data: stateUpdates };
+    }
+    return {
+      ok: false,
+      error: 'Unable to reach the server database to save your changes. Please check your connection and try again.',
+    };
   }
-
-  return saveStoreStateToFirestore(stateUpdates);
 }
 
+export async function saveStoreStateToServer(stateUpdates: Record<string, any>): Promise<boolean> {
+  const res = await saveStoreStateToServerDetailed(stateUpdates);
+  return res.ok;
+}
 
+export async function createOrderOnServer(payload: {
+  shippingAddress: Record<string, any>;
+  paymentMethod: string;
+  items: Array<{
+    productId: string;
+    name: string;
+    price: number;
+    quantity: number;
+    size: string;
+    color: string;
+    image: string;
+    customizedMeasurements?: Record<string, any>;
+  }>;
+  couponCode?: string | null;
+}): Promise<SaveApiResult<any>> {
+  try {
+    const res = await fetch('/api/orders', {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+      },
+      body: JSON.stringify(payload),
+    });
+    const data = await safeJson(res);
+    if (res.ok && data?.success && data.order) {
+      notifyStorefrontSync('store-state');
+      return { ok: true, status: res.status, data: data.order };
+    }
+    return {
+      ok: false,
+      status: res.status,
+      quotaExceeded: Boolean(data?.quotaExceeded || res.status === 429),
+      error: data?.error || `Could not place order (HTTP ${res.status}).`,
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      error:
+        err?.message ||
+        'Unable to reach the server to verify and place your order. Please check your connection and try again.',
+    };
+  }
+}

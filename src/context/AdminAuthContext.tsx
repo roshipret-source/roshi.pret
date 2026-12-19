@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, ReactNode, useCallback, useRef } from 'react';
+import { registerAdminTokenGetter, setAdminAuthenticatedFlag } from '../utils/adminAuthBridge';
 
 export interface AdminUser {
   email: string;
@@ -79,6 +80,14 @@ export const AdminAuthProvider: React.FC<{ children: ReactNode }> = ({ children 
 
   // In-memory bearer fallback for strict iframe contexts; primary persistence is HttpOnly cookie
   const inMemoryTokenRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    registerAdminTokenGetter(() => inMemoryTokenRef.current);
+  }, []);
+
+  useEffect(() => {
+    setAdminAuthenticatedFlag(isAdminAuthenticated);
+  }, [isAdminAuthenticated]);
 
   const buildAuthHeaders = useCallback((includeJsonContentType = true): Record<string, string> => {
     const headers: Record<string, string> = {

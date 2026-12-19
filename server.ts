@@ -34,15 +34,93 @@ import {
 import { convertProductsToCsv, convertProductsToExcelXml } from './src/utils/exportProductsCsv';
 import {
   saveStoreStateToFirestore,
+  saveStoreStateToFirestoreDetailed,
   getStoreStateFromFirestore,
   saveProductsToFirestore,
+  saveProductsToFirestoreDetailed,
   getProductsFromFirestore,
+  invalidateFirestoreCaches,
   saveMediaToFirestore,
   getMediaFromFirestore,
   verifyFirestoreConnection,
   isFirestoreQuotaActive,
 } from './src/services/firebaseStoreService';
-import { handleAdminAuthAction } from './api/admin/[action]';
+import { handleAdminAuthAction, verifyAdminSessionFromRequest } from './api/admin/[action]';
+
+const PUBLIC_CUSTOMER_STATE_KEYS = new Set([
+  'orders',
+  'reviews',
+  'subscribers',
+  'customizedOrders',
+]);
+
+const DEFAULT_FREE_SHIPPING_THRESHOLD = 3000;
+const DEFAULT_STANDARD_SHIPPING_FEE = 250;
+
+function normalizePaymentAndShippingSettings(settings: Record<string, any> | undefined): Record<string, any> {
+  const base = settings && typeof settings === 'object' ? { ...settings } : {};
+  const rawThreshold = Number(base.freeShippingThreshold);
+  const freeShippingThreshold =
+    Number.isFinite(rawThreshold) && rawThreshold >= 0 ? rawThreshold : DEFAULT_FREE_SHIPPING_THRESHOLD;
+  const rawFee = Number(base.standardShippingFee);
+  const standardShippingFee =
+    Number.isFinite(rawFee) && rawFee >= 0 ? rawFee : DEFAULT_STANDARD_SHIPPING_FEE;
+
+  return {
+    ...base,
+    freeShippingThreshold,
+    standardShippingFee,
+    // Backend-enforced payment policy: only Cash on Delivery (COD) is active.
+    // Direct Bank Transfer and Credit/Debit Card are disabled and cannot be enabled or used.
+    allowCashOnDelivery: true,
+    allowBankTransfer: false,
+    allowOnlineCard: false,
+  };
+}
+
+function isAllowedPaymentMethod(method: unknown, settings?: Record<string, any>): method is 'cod' {
+  const normalized = typeof method === 'string' ? method.trim().toLowerCase() : '';
+  if (normalized !== 'cod') return false;
+  const effective = normalizePaymentAndShippingSettings(settings);
+  return effective.allowCashOnDelivery === true;
+}
+
+function computeAuthoritativeShippingFee(subtotal: number, settings?: Record<string, any>): number {
+  const effective = normalizePaymentAndShippingSettings(settings);
+  if (!Number.isFinite(subtotal) || subtotal <= 0) return 0;
+  // Strictly ABOVE threshold (e.g. Rs 3,000 pays shipping; Rs 3,001+ is FREE)
+  return subtotal > effective.freeShippingThreshold ? 0 : effective.standardShippingFee;
+}
+
+function setNoStoreHeaders(res: express.Response): void {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+  res.setHeader('Surrogate-Control', 'no-store');
+}
+
+async function requireAdminSession(
+  req: express.Request,
+  res: express.Response
+): Promise<boolean> {
+  const session = await verifyAdminSessionFromRequest(req as any);
+  if (!session) {
+    setNoStoreHeaders(res);
+    res.status(401).json({
+      success: false,
+      error: 'Admin sign-in is required to save changes. Please log in to the Admin Panel and try again.',
+    });
+    return false;
+  }
+  return true;
+}
+
+async function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return Promise.race([
+    promise,
+    new Promise<T>((_, reject) => setTimeout(() => reject(new Error(`${label} timed out`)), ms)),
+  ]);
+}
 
 // Ensure uploads folder exists and serve statically
 const uploadsDir = path.resolve(__dirname, 'uploads');
@@ -424,7 +502,7 @@ function getPersistedProducts(): any[] {
     if (fs.existsSync(productsFilePath)) {
       const content = fs.readFileSync(productsFilePath, 'utf-8');
       const parsed = JSON.parse(content);
-      if (Array.isArray(parsed) && parsed.length > 0) {
+      if (Array.isArray(parsed)) {
         return parsed;
       }
     }
@@ -770,100 +848,181 @@ app.post('/api/media-registry', (req, res) => {
   }
 });
 
+async function readAuthoritativeProducts(forceRefresh = true): Promise<{ products: any[]; source: 'firestore' | 'disk' }> {
+  try {
+    const fromFirestore = await withTimeout(getProductsFromFirestore(forceRefresh), 8000, 'Firestore products read');
+    if (Array.isArray(fromFirestore)) {
+      try {
+        atomicWriteJsonSync(productsFilePath, fromFirestore);
+      } catch (diskErr) {
+        console.warn('Products disk mirror notice:', diskErr);
+      }
+      return { products: fromFirestore, source: 'firestore' };
+    }
+  } catch (e: any) {
+    console.warn('Firestore products fetch warning:', e?.message || e);
+  }
+  return { products: getPersistedProducts(), source: 'disk' };
+}
+
 // Permanent products catalog endpoints backed by Cloud Firestore
 app.get('/api/products', async (_req, res) => {
+  setNoStoreHeaders(res);
   try {
-    let products = getPersistedProducts();
-    try {
-      const fromFirestore = await getProductsFromFirestore();
-      if (Array.isArray(fromFirestore) && fromFirestore.length > 0) {
-        products = fromFirestore;
-        atomicWriteJsonSync(productsFilePath, products);
-      }
-    } catch (e) {
-      console.warn('Firestore products fetch warning:', e);
-    }
-    return res.json({ success: true, products, count: products.length });
+    const { products, source } = await readAuthoritativeProducts(true);
+    return res.json({ success: true, products, count: products.length, source });
   } catch (err: any) {
-    return res.status(500).json({ error: err.message || 'Failed to fetch products' });
+    return res.status(500).json({ success: false, error: err.message || 'Failed to fetch products' });
   }
 });
 
 app.post('/api/products', async (req, res) => {
+  setNoStoreHeaders(res);
+  if (!(await requireAdminSession(req, res))) return;
+
   try {
-    const { products, product } = req.body;
-    let currentCatalog = getPersistedProducts();
+    const { products, product } = req.body || {};
+    let nextCatalog: any[];
 
     if (Array.isArray(products)) {
-      currentCatalog = savePersistedProducts(products);
+      nextCatalog = products.map((p: any) => sanitizeProductMedia(p));
     } else if (product && typeof product === 'object') {
+      const { products: currentCatalog } = await readAuthoritativeProducts(true);
       const sanitized = sanitizeProductMedia(product);
+      if (!sanitized.id || typeof sanitized.id !== 'string') {
+        sanitized.id = `prod-${Date.now().toString(36)}`;
+      }
       const existingIdx = currentCatalog.findIndex((p: any) => p.id === sanitized.id);
       if (existingIdx >= 0) {
-        currentCatalog[existingIdx] = sanitized;
+        nextCatalog = [...currentCatalog];
+        nextCatalog[existingIdx] = { ...currentCatalog[existingIdx], ...sanitized };
       } else {
-        currentCatalog = [sanitized, ...currentCatalog];
+        nextCatalog = [sanitized, ...currentCatalog];
       }
-      currentCatalog = savePersistedProducts(currentCatalog);
     } else {
-      return res.status(400).json({ error: 'Valid "products" array or "product" object is required' });
+      return res.status(400).json({ success: false, error: 'Valid "products" array or "product" object is required' });
     }
 
-    try {
-      await saveProductsToFirestore(currentCatalog);
-    } catch (fsErr: any) {
-      console.warn('Firestore products save warning:', fsErr?.message || fsErr);
+    const fsResult = await withTimeout(
+      saveProductsToFirestoreDetailed(nextCatalog),
+      10000,
+      'Firestore products save'
+    );
+    if (!fsResult.ok) {
+      const status = fsResult.quotaExceeded ? 429 : 503;
+      return res.status(status).json({
+        success: false,
+        quotaExceeded: Boolean(fsResult.quotaExceeded),
+        error: fsResult.error || 'Could not save products to the server database. Please try again.',
+      });
     }
 
-    return res.json({ success: true, count: currentCatalog.length, products: currentCatalog });
+    savePersistedProducts(nextCatalog);
+    invalidateFirestoreCaches();
+    return res.json({
+      success: true,
+      count: nextCatalog.length,
+      products: nextCatalog,
+      savedProduct: product && typeof product === 'object' ? nextCatalog.find((p: any) => p.id === product.id) || nextCatalog[0] : undefined,
+      savedAt: new Date().toISOString(),
+    });
   } catch (err: any) {
     console.error('Failed to save products:', err);
-    return res.status(500).json({ error: err.message || 'Failed to save products' });
+    return res.status(503).json({
+      success: false,
+      error: err?.message || 'Failed to save products to the server database.',
+    });
   }
 });
 
 app.put('/api/products/:id', async (req, res) => {
+  setNoStoreHeaders(res);
+  if (!(await requireAdminSession(req, res))) return;
+
   try {
     const { id } = req.params;
     const updates = req.body;
-    let currentCatalog = getPersistedProducts();
+    if (!updates || typeof updates !== 'object') {
+      return res.status(400).json({ success: false, error: 'Valid product update object is required' });
+    }
+
+    const { products: currentCatalog } = await readAuthoritativeProducts(true);
     const idx = currentCatalog.findIndex((p: any) => p.id === id);
     if (idx === -1) {
-      return res.status(404).json({ error: 'Product not found' });
+      return res.status(404).json({ success: false, error: 'Product not found in database.' });
     }
 
-    const updated = sanitizeProductMedia({ ...currentCatalog[idx], ...updates });
-    currentCatalog[idx] = updated;
-    savePersistedProducts(currentCatalog);
+    const updated = sanitizeProductMedia({ ...currentCatalog[idx], ...updates, id });
+    const nextCatalog = [...currentCatalog];
+    nextCatalog[idx] = updated;
 
-    try {
-      await saveProductsToFirestore(currentCatalog);
-    } catch (fsErr: any) {
-      console.warn('Firestore product update warning:', fsErr?.message || fsErr);
+    const fsResult = await withTimeout(
+      saveProductsToFirestoreDetailed(nextCatalog),
+      10000,
+      'Firestore product update'
+    );
+    if (!fsResult.ok) {
+      const status = fsResult.quotaExceeded ? 429 : 503;
+      return res.status(status).json({
+        success: false,
+        quotaExceeded: Boolean(fsResult.quotaExceeded),
+        error: fsResult.error || 'Could not update product in the server database.',
+      });
     }
 
-    return res.json({ success: true, product: updated });
+    savePersistedProducts(nextCatalog);
+    invalidateFirestoreCaches();
+    return res.json({
+      success: true,
+      product: updated,
+      products: nextCatalog,
+      count: nextCatalog.length,
+      savedAt: new Date().toISOString(),
+    });
   } catch (err: any) {
-    return res.status(500).json({ error: err.message || 'Failed to update product' });
+    return res.status(503).json({
+      success: false,
+      error: err?.message || 'Failed to update product in the server database.',
+    });
   }
 });
 
 app.delete('/api/products/:id', async (req, res) => {
+  setNoStoreHeaders(res);
+  if (!(await requireAdminSession(req, res))) return;
+
   try {
     const { id } = req.params;
-    let currentCatalog = getPersistedProducts();
-    currentCatalog = currentCatalog.filter((p: any) => p.id !== id);
-    savePersistedProducts(currentCatalog);
+    const { products: currentCatalog } = await readAuthoritativeProducts(true);
+    const nextCatalog = currentCatalog.filter((p: any) => p.id !== id);
 
-    try {
-      await saveProductsToFirestore(currentCatalog);
-    } catch (fsErr: any) {
-      console.warn('Firestore product delete warning:', fsErr?.message || fsErr);
+    const fsResult = await withTimeout(
+      saveProductsToFirestoreDetailed(nextCatalog),
+      10000,
+      'Firestore product delete'
+    );
+    if (!fsResult.ok) {
+      const status = fsResult.quotaExceeded ? 429 : 503;
+      return res.status(status).json({
+        success: false,
+        quotaExceeded: Boolean(fsResult.quotaExceeded),
+        error: fsResult.error || 'Could not delete product from the server database.',
+      });
     }
 
-    return res.json({ success: true });
+    savePersistedProducts(nextCatalog);
+    invalidateFirestoreCaches();
+    return res.json({
+      success: true,
+      products: nextCatalog,
+      count: nextCatalog.length,
+      savedAt: new Date().toISOString(),
+    });
   } catch (err: any) {
-    return res.status(500).json({ error: err.message || 'Failed to delete product' });
+    return res.status(503).json({
+      success: false,
+      error: err?.message || 'Failed to delete product from the server database.',
+    });
   }
 });
 
@@ -1156,9 +1315,34 @@ function sanitizeStoreStateRepresentativeImages(rawState: Record<string, any>): 
   return state;
 }
 
-function savePersistedStoreState(updates: Record<string, any>): Record<string, any> {
-  const current = getPersistedStoreState();
-  const merged = { ...current, ...updates };
+function savePersistedStoreState(
+  updates: Record<string, any>,
+  baseState?: Record<string, any>,
+  writeToDisk = true
+): Record<string, any> {
+  const current = baseState ? { ...baseState } : getPersistedStoreState();
+  const merged: Record<string, any> = { ...current, ...updates };
+
+  // Deep-merge storeSettings (including socialLinks and categoryVisuals) so partial saves never wipe unrelated fields
+  if (updates.storeSettings && typeof updates.storeSettings === 'object') {
+    const currentSettings =
+      current.storeSettings && typeof current.storeSettings === 'object' ? current.storeSettings : {};
+    const incomingSettings = updates.storeSettings;
+    merged.storeSettings = normalizePaymentAndShippingSettings({
+      ...currentSettings,
+      ...incomingSettings,
+      socialLinks: {
+        ...(currentSettings.socialLinks && typeof currentSettings.socialLinks === 'object' ? currentSettings.socialLinks : {}),
+        ...(incomingSettings.socialLinks && typeof incomingSettings.socialLinks === 'object' ? incomingSettings.socialLinks : {}),
+      },
+      categoryVisuals: {
+        ...(currentSettings.categoryVisuals && typeof currentSettings.categoryVisuals === 'object' ? currentSettings.categoryVisuals : {}),
+        ...(incomingSettings.categoryVisuals && typeof incomingSettings.categoryVisuals === 'object' ? incomingSettings.categoryVisuals : {}),
+      },
+    });
+  } else {
+    merged.storeSettings = normalizePaymentAndShippingSettings(merged.storeSettings);
+  }
 
   // 1. Sanitize banners
   if (Array.isArray(merged.homepageTopBanners)) {
@@ -1326,74 +1510,388 @@ function savePersistedStoreState(updates: Record<string, any>): Record<string, a
 
   const cleanedMerged = sanitizeStoreStateRepresentativeImages(merged);
 
-  try {
-    atomicWriteJsonSync(storeStateFilePath, cleanedMerged);
-  } catch (err) {
-    console.error('Error saving store_state.json:', err);
+  if (writeToDisk) {
+    try {
+      atomicWriteJsonSync(storeStateFilePath, cleanedMerged);
+    } catch (err) {
+      console.error('Error saving store_state.json:', err);
+    }
   }
   return cleanedMerged;
 }
 
+async function readAuthoritativeStoreState(forceRefresh = true): Promise<{ state: Record<string, any>; source: 'firestore' | 'disk' }> {
+  const diskState = getPersistedStoreState();
+  try {
+    const fromFirestore = await withTimeout(
+      getStoreStateFromFirestore(forceRefresh),
+      8000,
+      'Firestore store-state read'
+    );
+    if (fromFirestore && typeof fromFirestore === 'object') {
+      const merged: Record<string, any> = { ...diskState, ...fromFirestore };
+      if (diskState.storeSettings || fromFirestore.storeSettings) {
+        const diskSettings =
+          diskState.storeSettings && typeof diskState.storeSettings === 'object' ? diskState.storeSettings : {};
+        const fsSettings =
+          fromFirestore.storeSettings && typeof fromFirestore.storeSettings === 'object' ? fromFirestore.storeSettings : {};
+        merged.storeSettings = normalizePaymentAndShippingSettings({
+          ...diskSettings,
+          ...fsSettings,
+          socialLinks: {
+            ...(diskSettings.socialLinks && typeof diskSettings.socialLinks === 'object' ? diskSettings.socialLinks : {}),
+            ...(fsSettings.socialLinks && typeof fsSettings.socialLinks === 'object' ? fsSettings.socialLinks : {}),
+          },
+          categoryVisuals: {
+            ...(diskSettings.categoryVisuals && typeof diskSettings.categoryVisuals === 'object' ? diskSettings.categoryVisuals : {}),
+            ...(fsSettings.categoryVisuals && typeof fsSettings.categoryVisuals === 'object' ? fsSettings.categoryVisuals : {}),
+          },
+        });
+      } else {
+        merged.storeSettings = normalizePaymentAndShippingSettings(merged.storeSettings);
+      }
+      const sanitizedState = sanitizeStoreStateRepresentativeImages(merged);
+      try {
+        atomicWriteJsonSync(storeStateFilePath, sanitizedState);
+      } catch (diskErr) {
+        console.warn('Store state disk mirror notice:', diskErr);
+      }
+      return { state: sanitizedState, source: 'firestore' };
+    }
+  } catch (e: any) {
+    console.warn('Firestore store-state fetch notice:', e?.message || e);
+  }
+  const normalizedDisk = {
+    ...diskState,
+    storeSettings: normalizePaymentAndShippingSettings(diskState.storeSettings),
+  };
+  return { state: sanitizeStoreStateRepresentativeImages(normalizedDisk), source: 'disk' };
+}
+
 // Store State Endpoints backed by Cloud Firestore
 app.get('/api/store-state', async (_req, res) => {
+  setNoStoreHeaders(res);
   try {
-    let state = getPersistedStoreState();
-    try {
-      const fromFirestore = await Promise.race([
-        getStoreStateFromFirestore(),
-        new Promise((_, reject) => setTimeout(() => reject(new Error('Firestore timeout')), 5000)),
-      ]) as any;
-      if (fromFirestore && typeof fromFirestore === 'object') {
-        state = { ...state, ...fromFirestore };
-      }
-    } catch (e: any) {
-      console.warn('Firestore store-state fetch notice:', e?.message || e);
-    }
-    const sanitizedState = sanitizeStoreStateRepresentativeImages(state);
-    atomicWriteJsonSync(storeStateFilePath, sanitizedState);
-    return res.json({ success: true, state: sanitizedState });
+    const { state, source } = await readAuthoritativeStoreState(true);
+    return res.json({ success: true, state, source });
   } catch (err: any) {
-    return res.status(500).json({ error: err.message || 'Failed to fetch store state' });
+    return res.status(500).json({ success: false, error: err.message || 'Failed to fetch store state' });
   }
 });
 
 app.post('/api/store-state', async (req, res) => {
+  setNoStoreHeaders(res);
   try {
     const updates = req.body;
-    if (!updates || typeof updates !== 'object') {
-      return res.status(400).json({ error: 'Valid state object is required' });
+    if (!updates || typeof updates !== 'object' || Array.isArray(updates)) {
+      return res.status(400).json({ success: false, error: 'Valid state object is required' });
     }
-    const saved = savePersistedStoreState(updates);
 
-    // Persist full sanitized state cleanly to Cloud Firestore with defensive timeout
+    const updateKeys = Object.keys(updates);
+    if (updateKeys.length === 0) {
+      return res.status(400).json({ success: false, error: 'No state updates provided.' });
+    }
+
+    const requiresAdmin = updateKeys.some((key) => !PUBLIC_CUSTOMER_STATE_KEYS.has(key));
+    const isAdminAuthenticated = requiresAdmin
+      ? await requireAdminSession(req, res)
+      : Boolean(await verifyAdminSessionFromRequest(req as any));
+    if (requiresAdmin && !isAdminAuthenticated) {
+      return;
+    }
+
+    const { state: authoritativeBase } = await readAuthoritativeStoreState(true);
+    const effectiveSettings = normalizePaymentAndShippingSettings(authoritativeBase.storeSettings);
+
+    // Backend payment & shipping enforcement for non-admin /orders updates via /api/store-state
+    const sanitizedUpdates: Record<string, any> = { ...updates };
+    if (!isAdminAuthenticated && Array.isArray(updates.orders)) {
+      const existingOrders: any[] = Array.isArray(authoritativeBase.orders) ? authoritativeBase.orders : [];
+      const existingIds = new Set(existingOrders.map((o: any) => o?.id));
+      const newOrdersToAdd: any[] = [];
+
+      for (const order of updates.orders) {
+        if (!order || typeof order !== 'object' || !order.id) continue;
+        if (existingIds.has(order.id)) continue;
+
+        if (!isAllowedPaymentMethod(order.paymentMethod, effectiveSettings)) {
+          return res.status(400).json({
+            success: false,
+            error:
+              'Only Cash on Delivery (COD) is currently active. Direct Bank Transfer and Credit/Debit Card payments are disabled.',
+          });
+        }
+
+        const subtotal = Number(order.subtotal);
+        if (!Number.isFinite(subtotal) || subtotal < 0) {
+          return res.status(400).json({
+            success: false,
+            error: 'Invalid order subtotal.',
+          });
+        }
+        const expectedShipping = computeAuthoritativeShippingFee(subtotal, effectiveSettings);
+        const discount = Math.max(0, Number(order.discount) || 0);
+        newOrdersToAdd.push({
+          ...order,
+          paymentMethod: 'cod',
+          paymentStatus: 'pending',
+          shippingFee: expectedShipping,
+          total: Math.max(0, subtotal + expectedShipping - discount),
+        });
+      }
+
+      // Preserve existing orders; only prepend validated new COD orders
+      sanitizedUpdates.orders = [...newOrdersToAdd, ...existingOrders];
+    }
+
+    const prepared = savePersistedStoreState(sanitizedUpdates, authoritativeBase, false);
+
+    // Persist full sanitized authoritative state to Cloud Firestore FIRST and require real confirmation
+    const fsResult = await withTimeout(
+      saveStoreStateToFirestoreDetailed(prepared, true),
+      10000,
+      'Firestore store-state save'
+    );
+    if (!fsResult.ok) {
+      const status = fsResult.quotaExceeded ? 429 : 503;
+      return res.status(status).json({
+        success: false,
+        quotaExceeded: Boolean(fsResult.quotaExceeded),
+        error: fsResult.error || 'Could not save changes to the server database. Please try again.',
+      });
+    }
+
     try {
-      await Promise.race([
-        saveStoreStateToFirestore(saved, true),
-        new Promise((_, reject) => setTimeout(() => reject(new Error('Firestore timeout')), 6000)),
-      ]);
-    } catch (err: any) {
-      console.warn('Firestore store-state save notice (disk saved):', err?.message || err);
+      atomicWriteJsonSync(storeStateFilePath, prepared);
+    } catch (diskErr) {
+      console.warn('Error mirroring store_state.json after Firestore save:', diskErr);
     }
+    invalidateFirestoreCaches();
 
-    return res.json({ success: true, state: saved });
+    return res.json({
+      success: true,
+      state: prepared,
+      savedAt: new Date().toISOString(),
+    });
   } catch (err: any) {
     console.error('Failed to save store state:', err);
-    return res.status(500).json({ error: err.message || 'Failed to save store state' });
+    return res.status(503).json({
+      success: false,
+      error: err?.message || 'Failed to save changes to the server database.',
+    });
+  }
+});
+
+// Authoritative Order Creation Endpoint — enforces COD-only payment & server-side shipping rules
+app.post('/api/orders', async (req, res) => {
+  setNoStoreHeaders(res);
+  try {
+    const body = req.body || {};
+    const { shippingAddress, paymentMethod, items, couponCode } = body;
+
+    // 1. Read authoritative store state (settings, coupons, existing orders) & catalog from Firestore
+    const [{ state: authoritativeState }, { products: authoritativeProducts }] = await Promise.all([
+      readAuthoritativeStoreState(true),
+      readAuthoritativeProducts(true),
+    ]);
+    const effectiveSettings = normalizePaymentAndShippingSettings(authoritativeState.storeSettings);
+
+    // 2. Enforce enabled payment method strictly on the backend (COD ONLY)
+    if (!isAllowedPaymentMethod(paymentMethod, effectiveSettings)) {
+      return res.status(400).json({
+        success: false,
+        code: 'PAYMENT_METHOD_DISABLED',
+        error:
+          'This payment method is disabled. Only Cash on Delivery (COD) is currently active; Direct Bank Transfer and Credit/Debit Card are unavailable.',
+      });
+    }
+
+    // 3. Validate shipping address
+    if (
+      !shippingAddress ||
+      typeof shippingAddress !== 'object' ||
+      !String(shippingAddress.fullName || '').trim() ||
+      !String(shippingAddress.phone || '').trim() ||
+      !String(shippingAddress.email || '').trim() ||
+      !String(shippingAddress.addressLine1 || '').trim() ||
+      !String(shippingAddress.city || '').trim() ||
+      !String(shippingAddress.province || '').trim()
+    ) {
+      return res.status(400).json({
+        success: false,
+        error: 'Complete shipping address and contact details are required to place an order.',
+      });
+    }
+
+    // 4. Validate items & recompute prices server-side
+    if (!Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({
+        success: false,
+        error: 'Your shopping bag is empty.',
+      });
+    }
+
+    const productById = new Map<string, any>();
+    for (const p of Array.isArray(authoritativeProducts) ? authoritativeProducts : []) {
+      if (p && p.id) productById.set(String(p.id), p);
+    }
+
+    const orderItems: any[] = [];
+    let subtotal = 0;
+
+    for (const rawItem of items) {
+      if (!rawItem || typeof rawItem !== 'object') {
+        return res.status(400).json({ success: false, error: 'Invalid order item.' });
+      }
+      const productId = String(rawItem.productId || '').trim();
+      const quantity = Math.floor(Number(rawItem.quantity));
+      if (!productId || !Number.isFinite(quantity) || quantity < 1 || quantity > 100) {
+        return res.status(400).json({ success: false, error: 'Invalid product or quantity in order.' });
+      }
+
+      const catalogProduct = productById.get(productId);
+      if (!catalogProduct) {
+        return res.status(400).json({
+          success: false,
+          error: `Product "${String(rawItem.name || productId).slice(0, 80)}" is no longer available.`,
+        });
+      }
+
+      const unitPrice = Number(catalogProduct.salePrice ?? catalogProduct.price);
+      if (!Number.isFinite(unitPrice) || unitPrice < 0) {
+        return res.status(400).json({
+          success: false,
+          error: `Invalid price for product "${catalogProduct.name}".`,
+        });
+      }
+
+      subtotal += unitPrice * quantity;
+      orderItems.push({
+        productId: catalogProduct.id,
+        name: String(catalogProduct.name || rawItem.name || 'Item'),
+        price: unitPrice,
+        quantity,
+        size: String(rawItem.size || 'Standard').slice(0, 40),
+        color: String(rawItem.color || 'Standard').slice(0, 60),
+        image: String(rawItem.image || (Array.isArray(catalogProduct.images) ? catalogProduct.images[0] : '') || ''),
+        ...(rawItem.customizedMeasurements && typeof rawItem.customizedMeasurements === 'object'
+          ? { customizedMeasurements: rawItem.customizedMeasurements }
+          : {}),
+      });
+    }
+
+    // 5. Recompute shipping strictly using store policy (FREE strictly ABOVE freeShippingThreshold)
+    const shippingFee = computeAuthoritativeShippingFee(subtotal, effectiveSettings);
+
+    // 6. Validate optional coupon code server-side
+    let discount = 0;
+    const couponsList: any[] = Array.isArray(authoritativeState.coupons) ? authoritativeState.coupons : [];
+    let updatedCoupons = couponsList;
+    if (couponCode && typeof couponCode === 'string' && couponCode.trim()) {
+      const cleanCode = couponCode.trim().toUpperCase();
+      const matched = couponsList.find(
+        (c: any) => c && String(c.code || '').toUpperCase() === cleanCode && c.active
+      );
+      const today = new Date().toISOString().split('T')[0];
+      if (matched && (!matched.expiryDate || matched.expiryDate >= today) && subtotal >= (Number(matched.minimumSpend) || 0)) {
+        discount =
+          matched.discountType === 'percentage'
+            ? Math.round((subtotal * (Number(matched.discountValue) || 0)) / 100)
+            : Number(matched.discountValue) || 0;
+        updatedCoupons = couponsList.map((c: any) =>
+          String(c.code || '').toUpperCase() === cleanCode
+            ? { ...c, usedCount: (Number(c.usedCount) || 0) + 1 }
+            : c
+        );
+      }
+    }
+
+    const total = Math.max(0, subtotal + shippingFee - discount);
+    const orderNum = Math.floor(1000 + Math.random() * 9000);
+    const trackingDigits = Math.floor(100000 + Math.random() * 900000);
+    const timestamp = new Date().toISOString();
+
+    const newOrder = {
+      id: `ORD-${orderNum}`,
+      trackingNumber: `RSH-PK-${trackingDigits}`,
+      customer: {
+        fullName: String(shippingAddress.fullName).trim().slice(0, 120),
+        phone: String(shippingAddress.phone).trim().slice(0, 40),
+        email: String(shippingAddress.email).trim().slice(0, 160),
+        addressLine1: String(shippingAddress.addressLine1).trim().slice(0, 300),
+        addressLine2: shippingAddress.addressLine2 ? String(shippingAddress.addressLine2).trim().slice(0, 200) : '',
+        city: String(shippingAddress.city).trim().slice(0, 80),
+        province: String(shippingAddress.province).trim().slice(0, 80),
+        postalCode: shippingAddress.postalCode ? String(shippingAddress.postalCode).trim().slice(0, 20) : '',
+        notes: shippingAddress.notes ? String(shippingAddress.notes).trim().slice(0, 500) : '',
+      },
+      items: orderItems,
+      subtotal,
+      shippingFee,
+      discount,
+      total,
+      paymentMethod: 'cod' as const,
+      paymentStatus: 'pending' as const,
+      status: 'Pending' as const,
+      statusHistory: [
+        {
+          status: 'Pending' as const,
+          timestamp,
+          note: 'Order placed via Cash on Delivery (COD)',
+        },
+      ],
+      createdAt: timestamp,
+    };
+
+    const existingOrders = Array.isArray(authoritativeState.orders) ? authoritativeState.orders : [];
+    const prepared = savePersistedStoreState(
+      {
+        orders: [newOrder, ...existingOrders],
+        ...(updatedCoupons !== couponsList ? { coupons: updatedCoupons } : {}),
+      },
+      authoritativeState,
+      false
+    );
+
+    const fsResult = await withTimeout(
+      saveStoreStateToFirestoreDetailed(prepared, true),
+      10000,
+      'Firestore order save'
+    );
+    if (!fsResult.ok) {
+      const status = fsResult.quotaExceeded ? 429 : 503;
+      return res.status(status).json({
+        success: false,
+        quotaExceeded: Boolean(fsResult.quotaExceeded),
+        error: fsResult.error || 'Could not save your order to the database. Please try again.',
+      });
+    }
+
+    try {
+      atomicWriteJsonSync(storeStateFilePath, prepared);
+    } catch (diskErr) {
+      console.warn('Error mirroring store_state.json after order save:', diskErr);
+    }
+    invalidateFirestoreCaches();
+
+    return res.status(201).json({
+      success: true,
+      order: newOrder,
+    });
+  } catch (err: any) {
+    console.error('Failed to place order:', err);
+    return res.status(503).json({
+      success: false,
+      error: err?.message || 'Failed to place order. Please try again.',
+    });
   }
 });
 
 // Dedicated Hair Care Subcategories endpoints for instant direct persistence
 app.get('/api/haircare-subcategories', async (_req, res) => {
+  setNoStoreHeaders(res);
   try {
-    let state = getPersistedStoreState();
-    try {
-      const fromFirestore = await getStoreStateFromFirestore();
-      if (fromFirestore && Array.isArray(fromFirestore.hairCareSubcategories) && fromFirestore.hairCareSubcategories.length > 0) {
-        state.hairCareSubcategories = fromFirestore.hairCareSubcategories;
-      }
-    } catch {}
-
-    const sanitized = sanitizeStoreStateRepresentativeImages(state);
+    const { state: sanitized } = await readAuthoritativeStoreState(true);
     if (Array.isArray(sanitized.hairCareSubcategories) && sanitized.hairCareSubcategories.length > 0) {
       return res.json({ success: true, subcategories: sanitized.hairCareSubcategories });
     }
@@ -1405,47 +1903,57 @@ app.get('/api/haircare-subcategories', async (_req, res) => {
       })),
     });
   } catch (err: any) {
-    return res.status(500).json({ error: err.message || 'Failed to fetch hair care subcategories' });
+    return res.status(500).json({ success: false, error: err.message || 'Failed to fetch hair care subcategories' });
   }
 });
 
 app.post('/api/haircare-subcategories', async (req, res) => {
-  try {
-    const { subcategories } = req.body;
-    if (!Array.isArray(subcategories) || subcategories.length === 0) {
-      return res.status(400).json({ error: 'Valid "subcategories" array is required' });
-    }
-    const saved = savePersistedStoreState({ hairCareSubcategories: subcategories });
+  setNoStoreHeaders(res);
+  if (!(await requireAdminSession(req, res))) return;
 
-    // Persist to Cloud Firestore and await confirmation
-    try {
-      await saveStoreStateToFirestore({ hairCareSubcategories: saved.hairCareSubcategories || subcategories });
-    } catch (err: any) {
-      console.warn('Firestore haircare save warning (disk saved):', err?.message || err);
+  try {
+    const { subcategories } = req.body || {};
+    if (!Array.isArray(subcategories) || subcategories.length === 0) {
+      return res.status(400).json({ success: false, error: 'Valid "subcategories" array is required' });
     }
+    const { state: base } = await readAuthoritativeStoreState(true);
+    const prepared = savePersistedStoreState({ hairCareSubcategories: subcategories }, base, false);
+
+    const fsResult = await withTimeout(
+      saveStoreStateToFirestoreDetailed({ hairCareSubcategories: prepared.hairCareSubcategories || subcategories }, false),
+      10000,
+      'Firestore haircare save'
+    );
+    if (!fsResult.ok) {
+      const status = fsResult.quotaExceeded ? 429 : 503;
+      return res.status(status).json({
+        success: false,
+        quotaExceeded: Boolean(fsResult.quotaExceeded),
+        error: fsResult.error || 'Could not save hair care subcategories to the database.',
+      });
+    }
+
+    try {
+      atomicWriteJsonSync(storeStateFilePath, prepared);
+    } catch {}
+    invalidateFirestoreCaches();
 
     return res.json({
       success: true,
-      count: saved.hairCareSubcategories?.length || subcategories.length,
-      subcategories: saved.hairCareSubcategories,
+      count: prepared.hairCareSubcategories?.length || subcategories.length,
+      subcategories: prepared.hairCareSubcategories,
+      savedAt: new Date().toISOString(),
     });
   } catch (err: any) {
-    return res.status(500).json({ error: err.message || 'Failed to save hair care subcategories' });
+    return res.status(503).json({ success: false, error: err.message || 'Failed to save hair care subcategories' });
   }
 });
 
 // Dedicated Other Accessories Subcategories endpoints for instant direct persistence
 app.get('/api/accessories-subcategories', async (_req, res) => {
+  setNoStoreHeaders(res);
   try {
-    let state = getPersistedStoreState();
-    try {
-      const fromFirestore = await getStoreStateFromFirestore();
-      if (fromFirestore && Array.isArray(fromFirestore.accessorySubcategories) && fromFirestore.accessorySubcategories.length > 0) {
-        state.accessorySubcategories = fromFirestore.accessorySubcategories;
-      }
-    } catch {}
-
-    const sanitized = sanitizeStoreStateRepresentativeImages(state);
+    const { state: sanitized } = await readAuthoritativeStoreState(true);
     if (Array.isArray(sanitized.accessorySubcategories) && sanitized.accessorySubcategories.length > 0) {
       return res.json({ success: true, subcategories: sanitized.accessorySubcategories });
     }
@@ -1457,32 +1965,49 @@ app.get('/api/accessories-subcategories', async (_req, res) => {
       })),
     });
   } catch (err: any) {
-    return res.status(500).json({ error: err.message || 'Failed to fetch accessory subcategories' });
+    return res.status(500).json({ success: false, error: err.message || 'Failed to fetch accessory subcategories' });
   }
 });
 
 app.post('/api/accessories-subcategories', async (req, res) => {
-  try {
-    const { subcategories } = req.body;
-    if (!Array.isArray(subcategories) || subcategories.length === 0) {
-      return res.status(400).json({ error: 'Valid "subcategories" array is required' });
-    }
-    const saved = savePersistedStoreState({ accessorySubcategories: subcategories });
+  setNoStoreHeaders(res);
+  if (!(await requireAdminSession(req, res))) return;
 
-    // Persist to Cloud Firestore and await confirmation
-    try {
-      await saveStoreStateToFirestore({ accessorySubcategories: saved.accessorySubcategories || subcategories });
-    } catch (err: any) {
-      console.warn('Firestore accessories save warning (disk saved):', err?.message || err);
+  try {
+    const { subcategories } = req.body || {};
+    if (!Array.isArray(subcategories) || subcategories.length === 0) {
+      return res.status(400).json({ success: false, error: 'Valid "subcategories" array is required' });
     }
+    const { state: base } = await readAuthoritativeStoreState(true);
+    const prepared = savePersistedStoreState({ accessorySubcategories: subcategories }, base, false);
+
+    const fsResult = await withTimeout(
+      saveStoreStateToFirestoreDetailed({ accessorySubcategories: prepared.accessorySubcategories || subcategories }, false),
+      10000,
+      'Firestore accessories save'
+    );
+    if (!fsResult.ok) {
+      const status = fsResult.quotaExceeded ? 429 : 503;
+      return res.status(status).json({
+        success: false,
+        quotaExceeded: Boolean(fsResult.quotaExceeded),
+        error: fsResult.error || 'Could not save accessory subcategories to the database.',
+      });
+    }
+
+    try {
+      atomicWriteJsonSync(storeStateFilePath, prepared);
+    } catch {}
+    invalidateFirestoreCaches();
 
     return res.json({
       success: true,
-      count: saved.accessorySubcategories?.length || subcategories.length,
-      subcategories: saved.accessorySubcategories,
+      count: prepared.accessorySubcategories?.length || subcategories.length,
+      subcategories: prepared.accessorySubcategories,
+      savedAt: new Date().toISOString(),
     });
   } catch (err: any) {
-    return res.status(500).json({ error: err.message || 'Failed to save accessory subcategories' });
+    return res.status(503).json({ success: false, error: err.message || 'Failed to save accessory subcategories' });
   }
 });
 
@@ -1907,7 +2432,7 @@ function computeFaqFallbackResponse(query: string, currentProduct?: any) {
 
   if (q.includes('ship') || q.includes('deliver') || q.includes('time') || q.includes('courier') || q.includes('charge') || q.includes('cost') || q.includes('fee')) {
     return {
-      reply: `**ROSHI'S Shipping & Delivery Timelines:**\n\n- **Karachi:** 1–2 business days\n- **Lahore & Islamabad:** 2–3 business days\n- **Other Cities Across Pakistan:** 3–5 business days\n- **International:** 5–7 business days via DHL Express\n\n**Shipping Charges:**\n- Flat **Rs. 200** standard delivery nationwide.\n- **FREE Delivery** on all orders above **Rs. 3,500**!\n\n**Payment Methods:** Cash on Delivery (COD), Credit/Debit Card, and Online Bank Transfer.`,
+      reply: `**ROSHI'S Shipping & Delivery Timelines:**\n\n- **Karachi:** 1–2 business days\n- **Lahore & Islamabad:** 2–3 business days\n- **Other Cities Across Pakistan:** 3–5 business days\n- **International:** 5–7 business days via DHL Express\n\n**Shipping Charges:**\n- Flat **Rs. 250** standard delivery nationwide.\n- **FREE Delivery** on all orders above **Rs. 3,000**!\n\n**Payment Method:** Cash on Delivery (COD) only. Direct Bank Transfer and Credit/Debit Card are currently disabled.`,
       quickActions: [
         { label: '🚚 Track An Order', action: 'track' },
         { label: '💬 WhatsApp Support', action: 'whatsapp' },
@@ -1941,7 +2466,7 @@ function computeFaqFallbackResponse(query: string, currentProduct?: any) {
 
   if (q.includes('discount') || q.includes('promo') || q.includes('coupon') || q.includes('code') || q.includes('voucher') || q.includes('deal')) {
     return {
-      reply: `**Exclusive ROSHI'S Offers:**\n\n- **Welcome Gift:** Use coupon code **\`ATELIER10\`** at checkout for **10% OFF** your first order!\n- **Free Shipping:** Automatically applied on all orders of **Rs. 3,500** or more.\n- **VIP Newsletter:** Subscribe via the homepage to unlock private pret drops and seasonal previews.`,
+      reply: `**Exclusive ROSHI'S Offers:**\n\n- **Welcome Gift:** Use coupon code **\`ATELIER10\`** at checkout for **10% OFF** your first order!\n- **Free Shipping:** Automatically applied on all orders above **Rs. 3,000**.\n- **VIP Newsletter:** Subscribe via the homepage to unlock private pret drops and seasonal previews.`,
       quickActions: [{ label: '🛍️ Shop Collection', action: 'shop' }],
     };
   }
@@ -1955,7 +2480,7 @@ function computeFaqFallbackResponse(query: string, currentProduct?: any) {
   }
 
   return {
-    reply: `Welcome to **ROSHI'S Atelier Support Concierge**!\n\nI can assist you with:\n- 📦 **Shipping & Delivery:** Timelines, flat Rs. 200 fee & free shipping over Rs. 3,500.\n- 🔄 **Returns & Exchanges:** 7-day policy & free size exchanges.\n- 🚚 **Order Tracking:** Real-time updates with your Order ID.\n- 👗 **Product Details:** Sizing guide, bespoke tailoring & fabric care.\n- 🏷️ **Discounts:** Save 10% with code **ATELIER10**.\n\nHow may I help you today?`,
+    reply: `Welcome to **ROSHI'S Atelier Support Concierge**!\n\nI can assist you with:\n- 📦 **Shipping & Delivery:** Timelines, flat Rs. 250 fee & free shipping above Rs. 3,000.\n- 💵 **Payment:** Cash on Delivery (COD) only.\n- 🔄 **Returns & Exchanges:** 7-day policy & free size exchanges.\n- 🚚 **Order Tracking:** Real-time updates with your Order ID.\n- 👗 **Product Details:** Sizing guide, bespoke tailoring & fabric care.\n- 🏷️ **Discounts:** Save 10% with code **ATELIER10**.\n\nHow may I help you today?`,
     quickActions: [
       { label: '📦 Shipping Rates', query: 'What are your shipping rates and delivery times?' },
       { label: '🔄 Return Policy', query: 'What is your return and exchange policy?' },
@@ -1988,8 +2513,8 @@ STORE POLICIES & ESSENTIAL KNOWLEDGE:
 1. SHIPPING & DELIVERY:
 - Delivery in Pakistan: Karachi takes 1-2 business days; Lahore, Islamabad, Rawalpindi takes 2-3 business days; other cities take 3-5 business days.
 - Courier partners: Trax, Leopards, Call Courier, TCS.
-- Shipping cost: Flat Rs. 200 standard shipping across Pakistan. FREE shipping on orders of Rs. 3,500 or more.
-- Payment methods: Cash on Delivery (COD), Credit/Debit Card, and Direct Bank Transfer.
+- Shipping cost: Flat Rs. 250 standard shipping across Pakistan. FREE shipping on orders above Rs. 3,000.
+- Payment methods: Cash on Delivery (COD) ONLY. Direct Bank Transfer and Credit/Debit Card are disabled and not accepted.
 - International shipping: Worldwide delivery via DHL Express (5-7 business days).
 
 2. RETURNS & EXCHANGES:

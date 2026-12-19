@@ -37,7 +37,7 @@ const FAQ_ITEMS = [
   },
   {
     q: 'What payment methods are accepted?',
-    a: 'We support Cash on Delivery (COD) nationwide across Pakistan as well as Direct Bank Transfer. You can choose your preferred payment method directly at checkout.',
+    a: 'Only Cash on Delivery (COD) is currently active nationwide across Pakistan. Direct Bank Transfer and Credit/Debit Card payments are disabled.',
   },
   {
     q: 'What is ROSHI’S return and exchange policy?',
@@ -61,7 +61,7 @@ export const PolicyFaqView: React.FC<PolicyFaqViewProps> = ({ page }) => {
   const { storeSettings, navigate, openSizeGuide } = useStore();
   const [openFaqIdx, setOpenFaqIdx] = useState<number | null>(0);
 
-  const freeThreshold = storeSettings.freeShippingThreshold || 5000;
+  const freeThreshold = storeSettings.freeShippingThreshold ?? 3000;
   const standardFee = storeSettings.standardShippingFee ?? 250;
 
   const pageMeta: Record<
@@ -176,7 +176,7 @@ export const PolicyFaqView: React.FC<PolicyFaqViewProps> = ({ page }) => {
                   Shipping Rates
                 </h2>
                 <p className="text-xs text-stone-600 leading-relaxed">
-                  Standard delivery is <strong>PKR {standardFee.toLocaleString()}</strong>. Free nationwide delivery on orders of <strong>PKR {freeThreshold.toLocaleString()}</strong> or more.
+                  Standard delivery is <strong>PKR {standardFee.toLocaleString()}</strong>. Free nationwide delivery on orders above <strong>PKR {freeThreshold.toLocaleString()}</strong>.
                 </p>
               </div>
               <div className="p-6 bg-white border border-[#211C1D]/10 shadow-2xs">
@@ -185,7 +185,7 @@ export const PolicyFaqView: React.FC<PolicyFaqViewProps> = ({ page }) => {
                   Payment Options
                 </h2>
                 <p className="text-xs text-stone-600 leading-relaxed">
-                  Cash on Delivery (COD) and Direct Bank Transfer are supported for all verified orders.
+                  Cash on Delivery (COD) is currently the only active payment method. Direct Bank Transfer and Credit/Debit Card are disabled.
                 </p>
               </div>
             </div>

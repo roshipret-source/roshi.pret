@@ -21,8 +21,10 @@ import {
   Barcode,
   Bell,
   AlertTriangle,
+  Loader2,
 } from 'lucide-react';
 import { Product, ProductCategory } from '../../types';
+import type { SaveApiResult } from '../../utils/mediaStorage';
 import { DeleteConfirmModal } from './DeleteConfirmModal';
 import { generateProductSku } from '../../utils/skuGenerator';
 import { DeviceMediaUploader } from './DeviceMediaUploader';
@@ -38,7 +40,7 @@ import {
 
 interface CategoryAddProductViewProps {
   products: Product[];
-  onSaveProduct: (productData: any) => void;
+  onSaveProduct: (productData: any) => Promise<SaveApiResult<Product>> | SaveApiResult<Product> | void;
   onDeleteProduct: (product: Product) => void;
   initialEditingProduct?: Product | null;
   onCancelEdit?: () => void;
@@ -724,9 +726,14 @@ export const CategoryAddProductView: React.FC<CategoryAddProductViewProps> = ({
     }, 2500);
   };
 
+  const [isSavingProduct, setIsSavingProduct] = useState(false);
+
   // Save product strictly into current department, subcategory & slotNumber
-  const handleSave = (e: React.FormEvent) => {
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSavingProduct) return;
+    setFormError(null);
+
     if (!selectedDeptId || !currentSubcat) {
       setFormError('Category is not selected.');
       return;
@@ -765,6 +772,7 @@ export const CategoryAddProductView: React.FC<CategoryAddProductViewProps> = ({
       );
 
     const payload = {
+      ...(editingTargetProduct?.id ? { id: editingTargetProduct.id } : {}),
       name: formName.trim(),
       slug,
       sku: finalSku,
@@ -803,9 +811,20 @@ export const CategoryAddProductView: React.FC<CategoryAddProductViewProps> = ({
       createdAt: editingTargetProduct?.createdAt || new Date().toISOString(),
     };
 
-    onSaveProduct(payload);
-    setIsFormOpen(false);
-    setEditingTargetProduct(null);
+    setIsSavingProduct(true);
+    try {
+      const result = await onSaveProduct(payload);
+      if (result && result.ok === false) {
+        setFormError(result.error || 'Could not save product to the server database. Your edits were kept.');
+        return;
+      }
+      setIsFormOpen(false);
+      setEditingTargetProduct(null);
+    } catch (err: any) {
+      setFormError(err?.message || 'Unexpected error while saving product. Please try again.');
+    } finally {
+      setIsSavingProduct(false);
+    }
   };
 
   // Media Handlers for this specific product
@@ -1880,20 +1899,35 @@ export const CategoryAddProductView: React.FC<CategoryAddProductViewProps> = ({
             <button
               type="button"
               onClick={handleBack}
-              className="w-full sm:w-auto py-3 px-5 border border-stone-300 rounded-xl text-sm font-semibold text-stone-700 hover:bg-stone-100 transition-colors"
+              disabled={isSavingProduct}
+              className="w-full sm:w-auto py-3 px-5 border border-stone-300 rounded-xl text-sm font-semibold text-stone-700 hover:bg-stone-100 transition-colors disabled:opacity-50"
             >
               Cancel
             </button>
             <button
               type="submit"
-              className="w-full sm:w-auto py-3 px-8 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-sm font-bold tracking-wide transition-all shadow-md flex items-center justify-center gap-2"
+              disabled={isSavingProduct}
+              className={`w-full sm:w-auto py-3 px-8 text-white rounded-xl text-sm font-bold tracking-wide transition-all shadow-md flex items-center justify-center gap-2 ${
+                isSavingProduct
+                  ? 'bg-emerald-500/80 cursor-wait'
+                  : 'bg-emerald-600 hover:bg-emerald-700 cursor-pointer'
+              }`}
             >
-              <Check className="w-5 h-5" />
-              <span>
-                {editingTargetProduct
-                  ? `Save Changes to Item ${activeSlotNumber.toString().padStart(2, '0')}`
-                  : `Save Product to Item ${activeSlotNumber.toString().padStart(2, '0')}`}
-              </span>
+              {isSavingProduct ? (
+                <>
+                  <Loader2 className="w-5 h-5 animate-spin" />
+                  <span>Saving...</span>
+                </>
+              ) : (
+                <>
+                  <Check className="w-5 h-5" />
+                  <span>
+                    {editingTargetProduct
+                      ? `Save Changes to Item ${activeSlotNumber.toString().padStart(2, '0')}`
+                      : `Save Product to Item ${activeSlotNumber.toString().padStart(2, '0')}`}
+                  </span>
+                </>
+              )}
             </button>
           </div>
         </form>
