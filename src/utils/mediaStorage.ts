@@ -1017,70 +1017,72 @@ export async function fetchProductsFromServer(): Promise<any[] | null> {
 export async function saveProductsToServer(products: any[]): Promise<boolean> {
   if (!Array.isArray(products) || products.length === 0) return false;
 
-  const [firestoreRes, serverRes] = await Promise.allSettled([
-    saveProductsToFirestore(products),
-    fetch('/api/products', {
+  try {
+    const res = await fetch('/api/products', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ products }),
-    }),
-  ]);
+    });
+    if (res.ok) {
+      return true;
+    }
+  } catch {
+    // Fallback to direct Firestore below on static deployments
+  }
 
-  const serverOk = serverRes.status === 'fulfilled' && serverRes.value.ok;
-  const firestoreOk = firestoreRes.status === 'fulfilled';
-  return serverOk || firestoreOk;
+  return saveProductsToFirestore(products);
 }
 
 /**
- * Fetch permanent store state (categories, collections, banners, herbalSettings, orders) from server and Cloud Firestore
+ * Fetch permanent store state (categories, collections, banners, herbalSettings, orders) from server and Cloud Firestore fallback
  */
 export async function fetchStoreStateFromServer(): Promise<Record<string, any> | null> {
-  let serverState: Record<string, any> | null = null;
-
-  // 1. Fetch from server API
+  // 1. Fetch from server API (which already merges authoritative Firestore & local disk with caching)
   try {
     const res = await fetch('/api/store-state');
     if (res.ok) {
       const data = await res.json();
-      if (data && data.success && data.state && typeof data.state === 'object') {
-        serverState = data.state;
+      if (data && data.success && data.state && typeof data.state === 'object' && Object.keys(data.state).length > 0) {
+        return data.state;
       }
     }
   } catch (err) {
     console.warn('Unable to load store state from server API:', err);
   }
 
-  // 2. Direct Cloud Firestore check for authoritative cloud persistence
+  // 2. Fallback to direct Cloud Firestore only if server API is unavailable or empty
   try {
     const firestoreState = await getStoreStateFromFirestore();
     if (firestoreState && typeof firestoreState === 'object') {
-      serverState = { ...(serverState || {}), ...firestoreState };
+      return firestoreState;
     }
   } catch (firestoreErr) {
-    console.warn('Direct Firestore store state check warning:', firestoreErr);
+    console.warn('Direct Firestore store state fallback warning:', firestoreErr);
   }
 
-  return serverState;
+  return null;
 }
 
 /**
- * Save updated store state slices permanently to server disk storage and Cloud Firestore
+ * Save updated store state slices permanently to server disk storage (with Cloud Firestore fallback on static hosting)
  */
 export async function saveStoreStateToServer(stateUpdates: Record<string, any>): Promise<boolean> {
   if (!stateUpdates || typeof stateUpdates !== 'object') return false;
 
-  const [firestoreRes, serverRes] = await Promise.allSettled([
-    saveStoreStateToFirestore(stateUpdates),
-    fetch('/api/store-state', {
+  try {
+    const res = await fetch('/api/store-state', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(stateUpdates),
-    }),
-  ]);
+    });
+    if (res.ok) {
+      return true;
+    }
+  } catch {
+    // Fallback to direct Firestore below on static deployments
+  }
 
-  const serverOk = serverRes.status === 'fulfilled' && serverRes.value.ok;
-  const firestoreOk = firestoreRes.status === 'fulfilled';
-  return serverOk || firestoreOk;
+  return saveStoreStateToFirestore(stateUpdates);
 }
 
 

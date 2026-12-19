@@ -18,7 +18,13 @@ export const HerbalEssenceSection: React.FC = () => {
 
   const oilProduct = products.find((p) => p.id === 'prod-oil-01') || products[0];
 
-  const handleBuyNow = () => {
+  const goToHairCareMainPage = () => {
+    navigate('herbal-oil', undefined, 'herbal-oil');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleBuyNow = (e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
     const link = herbalEssenceSettings?.secondaryButtonLink || 'checkout';
     if (link === 'checkout' || link === 'cart') {
       if (oilProduct) {
@@ -36,14 +42,11 @@ export const HerbalEssenceSection: React.FC = () => {
     }
   };
 
-  const handleShopNow = () => {
-    const link = herbalEssenceSettings?.primaryButtonLink || 'product-detail';
-    if (link === 'product-detail') {
-      if (oilProduct) {
-        navigate('product-detail', oilProduct.id);
-      } else {
-        navigate('shop');
-      }
+  const handleShopNow = (e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    const link = herbalEssenceSettings?.primaryButtonLink || 'herbal-oil';
+    if (!link || link === 'product-detail' || link === 'herbal-oil' || link === 'hair-care' || link === 'haircare') {
+      goToHairCareMainPage();
     } else if (link === 'checkout' || link === 'cart') {
       if (oilProduct) {
         addToCart(oilProduct, '100ml Bottle', 'Golden Amber Herbal Extract', 1);
@@ -188,7 +191,18 @@ export const HerbalEssenceSection: React.FC = () => {
   // Mouse Drag detection for desktop horizontal scrolling
   const isDraggingRef = useRef<boolean>(false);
   const mouseStartXRef = useRef<number>(0);
+  const mouseStartYRef = useRef<number>(0);
   const mouseEndXRef = useRef<number>(0);
+  const mouseEndYRef = useRef<number>(0);
+  const didSwipeOrDragRef = useRef<boolean>(false);
+
+  const handleHairCareCardClick = () => {
+    if (didSwipeOrDragRef.current) {
+      didSwipeOrDragRef.current = false;
+      return;
+    }
+    goToHairCareMainPage();
+  };
 
   // Automatic right-to-left carousel navigation: slides every 4.0 seconds, continuously looping
   useEffect(() => {
@@ -208,6 +222,7 @@ export const HerbalEssenceSection: React.FC = () => {
   }, [slides.length, currentSlideIndex, isPaused]);
 
   const handleTouchStart = (e: React.TouchEvent) => {
+    didSwipeOrDragRef.current = false;
     touchStartXRef.current = e.touches[0].clientX;
     touchStartYRef.current = e.touches[0].clientY;
     touchEndXRef.current = e.touches[0].clientX;
@@ -219,6 +234,12 @@ export const HerbalEssenceSection: React.FC = () => {
   const handleTouchMove = (e: React.TouchEvent) => {
     touchEndXRef.current = e.touches[0].clientX;
     touchEndYRef.current = e.touches[0].clientY;
+    if (
+      Math.abs(touchEndXRef.current - touchStartXRef.current) > 10 ||
+      Math.abs(touchEndYRef.current - touchStartYRef.current) > 10
+    ) {
+      didSwipeOrDragRef.current = true;
+    }
   };
 
   const handleTouchEnd = () => {
@@ -231,6 +252,7 @@ export const HerbalEssenceSection: React.FC = () => {
 
     // Trigger swipe if horizontal movement dominates and exceeds threshold
     if (Math.abs(deltaX) > Math.abs(deltaY) && Math.abs(deltaX) > 35) {
+      didSwipeOrDragRef.current = true;
       if (deltaX < 0) {
         // Swiped left -> advance forward right-to-left
         nextSlide();
@@ -239,18 +261,32 @@ export const HerbalEssenceSection: React.FC = () => {
         prevSlide();
       }
     }
+
+    setTimeout(() => {
+      didSwipeOrDragRef.current = false;
+    }, 120);
   };
 
   const handleMouseDown = (e: React.MouseEvent) => {
+    didSwipeOrDragRef.current = false;
     isDraggingRef.current = true;
     mouseStartXRef.current = e.clientX;
+    mouseStartYRef.current = e.clientY;
     mouseEndXRef.current = e.clientX;
+    mouseEndYRef.current = e.clientY;
     setIsPaused(true);
   };
 
   const handleMouseMove = (e: React.MouseEvent) => {
     if (!isDraggingRef.current) return;
     mouseEndXRef.current = e.clientX;
+    mouseEndYRef.current = e.clientY;
+    if (
+      Math.abs(e.clientX - mouseStartXRef.current) > 10 ||
+      Math.abs(e.clientY - mouseStartYRef.current) > 10
+    ) {
+      didSwipeOrDragRef.current = true;
+    }
   };
 
   const handleMouseUp = () => {
@@ -260,12 +296,17 @@ export const HerbalEssenceSection: React.FC = () => {
 
     const deltaX = mouseEndXRef.current - mouseStartXRef.current;
     if (Math.abs(deltaX) > 40) {
+      didSwipeOrDragRef.current = true;
       if (deltaX < 0) {
         nextSlide();
       } else {
         prevSlide();
       }
     }
+
+    setTimeout(() => {
+      didSwipeOrDragRef.current = false;
+    }, 80);
   };
 
   return (
@@ -274,7 +315,10 @@ export const HerbalEssenceSection: React.FC = () => {
 
         {/* 1. SEPARATE TEXT SECTION ABOVE THE CAROUSEL */}
         {hasTopContent && (
-          <div className="text-center max-w-2xl mx-auto mb-8 sm:mb-10">
+          <div
+            onClick={goToHairCareMainPage}
+            className="text-center max-w-2xl mx-auto mb-8 sm:mb-10 cursor-pointer"
+          >
             {herbalEssenceSettings?.showSubheading && herbalEssenceSettings?.subheading && (
               <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-[#F5EFE6] border border-[#C9AA72]/60 rounded-full mb-3 shadow-xs">
                 <Droplets className="w-3.5 h-3.5 text-[#B91C1C]" />
@@ -305,7 +349,10 @@ export const HerbalEssenceSection: React.FC = () => {
         )}
 
         {/* Main Content Card */}
-        <div className="bg-white rounded-2xl sm:rounded-3xl border border-stone-200 shadow-md overflow-hidden">
+        <div
+          onClick={handleHairCareCardClick}
+          className="bg-white rounded-2xl sm:rounded-3xl border border-stone-200 shadow-md overflow-hidden cursor-pointer"
+        >
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-center p-6 sm:p-8 lg:p-12">
 
             {/* 2. HERBAL ESSENCE MULTI-SLIDE ADVERTISEMENT CAROUSEL (Replaces single image/rating block) */}
@@ -313,7 +360,10 @@ export const HerbalEssenceSection: React.FC = () => {
               <div
                 className="relative select-none w-full max-w-md"
                 onMouseEnter={() => setIsPaused(true)}
-                onMouseLeave={() => setIsPaused(false)}
+                onMouseLeave={() => {
+                  isDraggingRef.current = false;
+                  setIsPaused(false);
+                }}
                 onTouchStart={handleTouchStart}
                 onTouchMove={handleTouchMove}
                 onTouchEnd={handleTouchEnd}
@@ -324,7 +374,7 @@ export const HerbalEssenceSection: React.FC = () => {
                 {/* Sliding Track Viewport matching Best Seller structure */}
                 <div className="overflow-hidden rounded-xl sm:rounded-2xl border border-[#C9AA72]/40 shadow-md bg-[#F5EFE6]">
                   <div
-                    className="flex will-change-transform cursor-grab active:cursor-grabbing"
+                    className="flex will-change-transform cursor-pointer active:cursor-grabbing"
                     style={{
                       transform: `translateX(-${currentSlideIndex * 100}%)`,
                       transition: 'transform 650ms cubic-bezier(0.25, 1, 0.5, 1)',
@@ -333,7 +383,20 @@ export const HerbalEssenceSection: React.FC = () => {
                     {slides.map((slide, sIdx) => (
                       <div
                         key={slide.id || sIdx}
-                        className="w-full shrink-0 flex flex-col"
+                        role="button"
+                        tabIndex={0}
+                        aria-label={slide.title ? `Explore Hair Care — ${slide.title}` : 'Explore Hair Care'}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleHairCareCardClick();
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            goToHairCareMainPage();
+                          }
+                        }}
+                        className="w-full shrink-0 flex flex-col cursor-pointer"
                       >
                         {/* Slide Image or Video Box */}
                         <div className="relative w-full aspect-[4/3] overflow-hidden bg-[#F5EFE6] group">
@@ -431,7 +494,12 @@ export const HerbalEssenceSection: React.FC = () => {
                     {/* Prev Slide Button */}
                     <button
                       type="button"
-                      onClick={prevSlide}
+                      onMouseDown={(e) => e.stopPropagation()}
+                      onTouchStart={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        prevSlide();
+                      }}
                       className="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-white border border-stone-200 text-stone-700 hover:text-[#B91C1C] hover:border-[#B91C1C]/40 flex items-center justify-center shadow-xs active:scale-95 transition-all cursor-pointer"
                       aria-label="Previous advertisement slide"
                     >
@@ -471,7 +539,12 @@ export const HerbalEssenceSection: React.FC = () => {
                               <button
                                 key={dotIdx}
                                 type="button"
-                                onClick={() => goToSlide(dotIdx)}
+                                onMouseDown={(e) => e.stopPropagation()}
+                                onTouchStart={(e) => e.stopPropagation()}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  goToSlide(dotIdx);
+                                }}
                                 className={`rounded-full transition-all duration-300 cursor-pointer ${
                                   isActive
                                     ? 'w-5 h-1.5 bg-[#B91C1C]'
@@ -493,7 +566,12 @@ export const HerbalEssenceSection: React.FC = () => {
                     {/* Next Slide Button */}
                     <button
                       type="button"
-                      onClick={nextSlide}
+                      onMouseDown={(e) => e.stopPropagation()}
+                      onTouchStart={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        nextSlide();
+                      }}
                       className="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-white border border-stone-200 text-stone-700 hover:text-[#B91C1C] hover:border-[#B91C1C]/40 flex items-center justify-center shadow-xs active:scale-95 transition-all cursor-pointer"
                       aria-label="Next advertisement slide"
                     >
@@ -562,8 +640,9 @@ export const HerbalEssenceSection: React.FC = () => {
                 <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 pt-1">
                   {herbalEssenceSettings?.showPrimaryButton && (
                     <button
+                      type="button"
                       onClick={handleShopNow}
-                      className="py-3 px-6 bg-[#B91C1C] hover:bg-[#7F1D1D] text-white text-xs uppercase tracking-[0.16em] font-semibold rounded-md flex items-center justify-center gap-2 shadow-sm transition-all"
+                      className="py-3 px-6 bg-[#B91C1C] hover:bg-[#7F1D1D] text-white text-xs uppercase tracking-[0.16em] font-semibold rounded-md flex items-center justify-center gap-2 shadow-sm transition-all cursor-pointer"
                     >
                       <span>{herbalEssenceSettings.primaryButtonText || 'Shop Now'}</span>
                       <ArrowRight className="w-4 h-4 text-[#C9AA72]" />
@@ -572,8 +651,9 @@ export const HerbalEssenceSection: React.FC = () => {
 
                   {herbalEssenceSettings?.showSecondaryButton && (
                     <button
+                      type="button"
                       onClick={handleBuyNow}
-                      className="py-3 px-6 bg-[#211C1D] hover:bg-black text-white text-xs uppercase tracking-[0.16em] font-semibold rounded-md flex items-center justify-center gap-2 transition-all"
+                      className="py-3 px-6 bg-[#211C1D] hover:bg-black text-white text-xs uppercase tracking-[0.16em] font-semibold rounded-md flex items-center justify-center gap-2 transition-all cursor-pointer"
                     >
                       <span>{herbalEssenceSettings.secondaryButtonText || 'Instant Buy Now'}</span>
                     </button>

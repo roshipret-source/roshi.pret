@@ -1,14 +1,17 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useStore, FilterState } from '../../context/StoreContext';
 import { ProductCard } from '../common/ProductCard';
+import { SubcategoryVideosSection } from './SubcategoryVideosSection';
+import { HairCareDirectMediaGallery } from './HairCareDirectMediaGallery';
 import { Product, ProductCategory } from '../../types';
 import { WOMEN_FABRIC_OPTIONS } from '../../data/mockData';
 import { APPROVED_WOMEN_CATEGORIES } from '../../data/womenCategories';
 import { DEFAULT_MEN_CATEGORY_ITEMS, MEN_EXACT_CATEGORIES, resolveMenCategoryActiveImage } from '../../data/menCategories';
 import { DEFAULT_WESTERN_CATEGORY_ITEMS, WESTERN_EXACT_CATEGORIES, resolveWesternCategoryActiveImage } from '../../data/westernCategories';
 import { DEFAULT_KIDS_CATEGORY_ITEMS, KIDS_EXACT_CATEGORIES } from '../../data/kidsCategories';
-import { DEFAULT_HAIR_CARE_CATEGORY_ITEMS, HAIR_CARE_EXACT_CATEGORIES } from '../../data/hairCareCategories';
-import { DEFAULT_ACCESSORY_CATEGORY_ITEMS, ACCESSORIES_EXACT_CATEGORIES, getAccessoryGenderTiles, AccessoryCategoryItem } from '../../data/accessoriesCategories';
+import { DEFAULT_HAIR_CARE_CATEGORY_ITEMS, HAIR_CARE_EXACT_CATEGORIES, HairCareCategoryItem } from '../../data/hairCareCategories';
+import { DEFAULT_ACCESSORY_CATEGORY_ITEMS, ACCESSORIES_EXACT_CATEGORIES, AccessoryCategoryItem } from '../../data/accessoriesCategories';
+import { DEFAULT_STORE_CATEGORIES } from '../../data/storeCategories';
 import { MenComingSoonBanner } from './MenComingSoonBanner';
 import { CategoryComingSoonView } from './CategoryComingSoonView';
 import {
@@ -56,6 +59,10 @@ export const WOMEN_CATEGORIES = APPROVED_WOMEN_CATEGORIES.map((c) => ({
   image: c.image || c.defaultImage,
   symbol: c.symbol,
 }));
+
+const DEFAULT_STORE_CATEGORY_ID_SET = new Set(
+  DEFAULT_STORE_CATEGORIES.map((c) => c.id.toLowerCase().trim())
+);
 
 export const WOMEN_BOTTOM_SUBCATEGORIES = [
   {
@@ -114,12 +121,14 @@ export const matchAccessorySubcategory = (pSubcategory: string | undefined, filt
   const pSub = pSubcategory.trim().toLowerCase();
   const f = filterName.trim().toLowerCase();
   if (pSub === f) return true;
+  if (pSub.replace(/[\s-]+/g, '') === f.replace(/[\s-]+/g, '')) return true;
   if ((f === 'jewelry' || f === 'jewellery') && (pSub === 'jewellery' || pSub === 'jewelry')) return true;
   if ((f === 'watches' || f === 'watch') && (pSub === 'watch' || pSub === 'watches' || pSub === 'timepieces')) return true;
   if ((f === 'bags' || f === 'handbags' || f === 'bag') && (pSub === 'bags' || pSub === 'handbag' || pSub === 'bag' || pSub === 'handbags' || pSub === 'potli' || pSub === 'clutch')) return true;
   if ((f === 'belts' || f === 'belt') && (pSub === 'belt' || pSub === 'belts')) return true;
   if ((f === 'wallets' || f === 'wallet') && (pSub === 'wallet' || pSub === 'wallets')) return true;
-  if ((f === 'sunglasses' || f === 'eyewear') && (pSub === 'sunglasses' || pSub === 'eyewear' || pSub === 'glasses')) return true;
+  if ((f === 'sunglasses' || f === 'eyewear' || f === 'glasses') && (pSub === 'sunglasses' || pSub === 'eyewear' || pSub === 'glasses')) return true;
+  if ((f === 'wallets & glasses' || f === 'wallets and glasses' || f === 'wallets-glasses' || f === 'wallets-&-glasses' || f === 'wallet & glasses') && (pSub === 'wallet' || pSub === 'wallets' || pSub === 'sunglasses' || pSub === 'eyewear' || pSub === 'glasses')) return true;
   if ((f === 'ties' || f === 'ties & cufflinks' || f === 'tie and cufflinks' || f === 'ties and cufflinks' || f === 'cufflinks') && (pSub === 'ties' || pSub === 'cufflinks' || pSub === 'necktie' || pSub === "men's accents" || pSub === 'men’s accents' || pSub === 'ties & cufflinks' || pSub === 'tie and cufflinks' || pSub === 'ties and cufflinks')) return true;
   if ((f === 'shawls & stoles' || f === 'shawls and stoles' || f === 'shawls' || f === 'stoles') && (pSub === 'shawls & stoles' || pSub === 'shawls and stoles' || pSub === 'shawls' || pSub === 'stoles' || pSub === 'stole' || pSub === 'shawl' || pSub === 'doshala')) return true;
   if ((f === 'fragrance' || f === 'fragrances' || f === 'perfume') && (pSub === 'fragrance' || pSub === 'fragrances' || pSub === 'perfume' || pSub === 'oud' || pSub === 'attar')) return true;
@@ -189,11 +198,6 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
   const [menCategoryFilter, setMenCategoryFilter] = useState<string | null>(null);
   const [kidsCategoryFilter, setKidsCategoryFilter] = useState<string | null>(null);
   const [hairCareCategoryFilter, setHairCareCategoryFilter] = useState<string | null>(null);
-  const [hairCareLightboxMedia, setHairCareLightboxMedia] = useState<{
-    type: 'image' | 'video';
-    url: string;
-    title: string;
-  } | null>(null);
   const [accessoryCategoryFilter, setAccessoryCategoryFilter] = useState<string | null>(null);
   const [accessoryGenderFilter, setAccessoryGenderFilter] = useState<'men' | 'women' | null>(null);
   const [urlVersion, setUrlVersion] = useState(0);
@@ -219,12 +223,107 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
     }
   };
 
-  // Active accessory categories from store or fallback
+  const getCustomSubcategoriesForDepartment = (
+    dept: ProductCategory,
+    existingIdsAndNames: string[]
+  ) => {
+    const existingSet = new Set(
+      existingIdsAndNames.map((v) => v.toLowerCase().trim())
+    );
+    return categories.filter((c) => {
+      if (c.department !== dept) return false;
+      const cid = (c.id || '').toLowerCase().trim();
+      const cname = (c.name || '').toLowerCase().trim();
+      if (DEFAULT_STORE_CATEGORY_ID_SET.has(cid)) return false;
+      if (existingSet.has(cid) || existingSet.has(cname)) return false;
+      return Boolean(cname);
+    });
+  };
+
+  const effectiveWomenCategories = useMemo(() => {
+    const custom = getCustomSubcategoriesForDepartment(
+      'women',
+      WOMEN_CATEGORIES.flatMap((c) => [c.id, c.name])
+    ).map((c) => ({
+      id: c.id,
+      name: c.name,
+      tagline: c.tagline || 'Curated Pret',
+      image: c.image || c.images?.[0] || '',
+      symbol: (c.symbol || c.name.slice(0, 2)).toUpperCase(),
+    }));
+    return [...WOMEN_CATEGORIES, ...custom];
+  }, [categories]);
+
+  const effectiveWesternCategories = useMemo(() => {
+    const custom = getCustomSubcategoriesForDepartment(
+      'western-wear',
+      DEFAULT_WESTERN_CATEGORY_ITEMS.flatMap((c) => [c.id, c.name])
+    ).map((c, idx) => ({
+      id: c.id,
+      name: c.name,
+      tagline: c.tagline || 'Contemporary Western',
+      symbol: (c.symbol || c.name.slice(0, 2)).toUpperCase(),
+      defaultImage: c.image || c.images?.[0] || '',
+      defaultDescription: c.description || 'Contemporary Western styles tailored for modern elegance.',
+      order: DEFAULT_WESTERN_CATEGORY_ITEMS.length + idx + 1,
+    }));
+    return [...DEFAULT_WESTERN_CATEGORY_ITEMS, ...custom];
+  }, [categories]);
+
+  const effectiveMenCategories = useMemo(() => {
+    const custom = getCustomSubcategoriesForDepartment(
+      'men',
+      DEFAULT_MEN_CATEGORY_ITEMS.flatMap((c) => [c.id, c.name])
+    ).map((c, idx) => ({
+      id: c.id,
+      name: c.name,
+      tagline: c.tagline || 'Tailored Menswear',
+      symbol: (c.symbol || c.name.slice(0, 2)).toUpperCase(),
+      defaultImage: c.image || c.images?.[0] || '',
+      defaultDescription: c.description || 'Contemporary Pakistani menswear crafted for every occasion.',
+      order: DEFAULT_MEN_CATEGORY_ITEMS.length + idx + 1,
+    }));
+    return [...DEFAULT_MEN_CATEGORY_ITEMS, ...custom];
+  }, [categories]);
+
+  const effectiveKidsCategories = useMemo(() => {
+    const custom = getCustomSubcategoriesForDepartment(
+      'kids',
+      DEFAULT_KIDS_CATEGORY_ITEMS.flatMap((c) => [c.id, c.name])
+    ).map((c, idx) => ({
+      id: c.id,
+      name: c.name,
+      tagline: c.tagline || 'Kids Pret',
+      symbol: (c.symbol || c.name.slice(0, 2)).toUpperCase(),
+      defaultImage: c.image || c.images?.[0] || '',
+      defaultDescription: c.description || 'Gentle fabrics and celebratory styles for children.',
+      order: DEFAULT_KIDS_CATEGORY_ITEMS.length + idx + 1,
+    }));
+    return [...DEFAULT_KIDS_CATEGORY_ITEMS, ...custom];
+  }, [categories]);
+
+  // Active accessory categories from store or fallback + any future custom categories
   const activeAccessoryItems: AccessoryCategoryItem[] = useMemo(() => {
-    return accessorySubcategories && accessorySubcategories.length >= 10
-      ? (accessorySubcategories as AccessoryCategoryItem[])
-      : DEFAULT_ACCESSORY_CATEGORY_ITEMS;
-  }, [accessorySubcategories]);
+    const base =
+      accessorySubcategories && accessorySubcategories.length >= 10
+        ? (accessorySubcategories as AccessoryCategoryItem[])
+        : DEFAULT_ACCESSORY_CATEGORY_ITEMS;
+    const custom: AccessoryCategoryItem[] = getCustomSubcategoriesForDepartment(
+      'accessories',
+      base.flatMap((c) => [c.id, c.name])
+    ).map((c) => ({
+      id: c.id,
+      name: c.name,
+      tagline: c.tagline || 'Luxury Accents',
+      symbol: (c.symbol || c.name.slice(0, 2)).toUpperCase(),
+      image: c.image || c.images?.[0] || '',
+      defaultImage: c.image || c.images?.[0] || '',
+      defaultDescription: c.description || 'Luxury accessories crafted for timeless refinement.',
+      images: c.images || [],
+      videos: c.videos || [],
+    }));
+    return [...base, ...custom];
+  }, [accessorySubcategories, categories]);
 
   // Sync forcedCategory if viewing /women, /men, /kids, /herbal-oil, or /accessories
   const activeCategory = forcedCategory || (filters.category !== 'all' ? filters.category : undefined);
@@ -271,6 +370,16 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
       const effectiveSub = urlSubSlug || filters.subcategory?.toLowerCase().trim() || null;
 
       if (effectiveSub) {
+        const normalizedEff = effectiveSub.replace(/[\s_-]+/g, ' ').trim();
+        if (
+          normalizedEff === 'wallets & glasses' ||
+          normalizedEff === 'wallets and glasses' ||
+          normalizedEff === 'wallets glasses' ||
+          normalizedEff === 'wallet & glasses'
+        ) {
+          setAccessoryCategoryFilter('Wallets & Glasses');
+          return;
+        }
         const found = activeAccessoryItems.find(
           (c: AccessoryCategoryItem) =>
             c.name.toLowerCase() === effectiveSub ||
@@ -286,10 +395,19 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
           setAccessoryCategoryFilter(found.name);
           return;
         }
+        const customAcc = categories.find(
+          (c) =>
+            c.department === 'accessories' &&
+            (c.id.toLowerCase() === effectiveSub ||
+              c.name.toLowerCase() === effectiveSub ||
+              c.name.toLowerCase().replace(/\s+/g, '-') === effectiveSub)
+        );
+        setAccessoryCategoryFilter(customAcc?.name || filters.subcategory || effectiveSub);
+        return;
       }
       setAccessoryCategoryFilter(null);
     }
-  }, [activeCategory, filters.subcategory, activeAccessoryItems, urlVersion]);
+  }, [activeCategory, filters.subcategory, activeAccessoryItems, categories, urlVersion]);
 
   // Sync westernCategoryFilter with filters.subcategory or URL when viewing western wear collection
   useEffect(() => {
@@ -302,7 +420,7 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
       const effectiveSub = urlSub || filters.subcategory?.toLowerCase().trim() || null;
 
       if (effectiveSub) {
-        const found = DEFAULT_WESTERN_CATEGORY_ITEMS.find(
+        const found = effectiveWesternCategories.find(
           (c) =>
             c.name.toLowerCase() === effectiveSub ||
             c.id.toLowerCase() === effectiveSub ||
@@ -314,12 +432,12 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
             (c.id === 'ww-pants-trousers' && (effectiveSub.includes('pant') || effectiveSub.includes('trouser'))) ||
             (c.id === 'ww-skirts' && effectiveSub.includes('skirt'))
         );
-        setWesternCategoryFilter(found ? found.name : (filters.subcategory || null));
+        setWesternCategoryFilter(found ? found.name : (filters.subcategory || effectiveSub || null));
       } else {
         setWesternCategoryFilter(null);
       }
     }
-  }, [activeCategory, filters.subcategory, urlVersion]);
+  }, [activeCategory, filters.subcategory, effectiveWesternCategories, urlVersion]);
 
   // Sync menCategoryFilter with filters.subcategory or URL when viewing men's collection
   useEffect(() => {
@@ -337,12 +455,19 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
             c.toLowerCase() === effectiveSub ||
             c.toLowerCase().replace(/\s+/g, '-') === effectiveSub
         );
-        setMenCategoryFilter(matched || null);
+        const customMen = categories.find(
+          (c) =>
+            c.department === 'men' &&
+            (c.id.toLowerCase() === effectiveSub ||
+              c.name.toLowerCase() === effectiveSub ||
+              c.name.toLowerCase().replace(/\s+/g, '-') === effectiveSub)
+        );
+        setMenCategoryFilter(matched || customMen?.name || filters.subcategory || effectiveSub || null);
       } else {
         setMenCategoryFilter(null);
       }
     }
-  }, [activeCategory, filters.subcategory, urlVersion]);
+  }, [activeCategory, filters.subcategory, categories, urlVersion]);
 
   // Sync kidsCategoryFilter with filters.subcategory or URL when viewing kids collection
   useEffect(() => {
@@ -360,12 +485,19 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
             c.toLowerCase() === effectiveSub ||
             c.toLowerCase().replace(/\s+/g, '-') === effectiveSub
         );
-        setKidsCategoryFilter(matched || null);
+        const customKids = categories.find(
+          (c) =>
+            c.department === 'kids' &&
+            (c.id.toLowerCase() === effectiveSub ||
+              c.name.toLowerCase() === effectiveSub ||
+              c.name.toLowerCase().replace(/\s+/g, '-') === effectiveSub)
+        );
+        setKidsCategoryFilter(matched || customKids?.name || filters.subcategory || effectiveSub || null);
       } else {
         setKidsCategoryFilter(null);
       }
     }
-  }, [activeCategory, filters.subcategory, urlVersion]);
+  }, [activeCategory, filters.subcategory, categories, urlVersion]);
 
   // Sync hairCareCategoryFilter with filters.subcategory or URL when viewing hair care collection
   useEffect(() => {
@@ -395,10 +527,17 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
         const matched = HAIR_CARE_EXACT_CATEGORIES.find(
           (c) => c.toLowerCase() === effectiveSub || c.toLowerCase().replace(/\s+/g, '-') === effectiveSub
         );
-        setHairCareCategoryFilter(matched || null);
+        const customHc = categories.find(
+          (c) =>
+            c.department === 'herbal-oil' &&
+            (c.id.toLowerCase() === effectiveSub ||
+              c.name.toLowerCase() === effectiveSub ||
+              c.name.toLowerCase().replace(/\s+/g, '-') === effectiveSub)
+        );
+        setHairCareCategoryFilter(matched || customHc?.name || filters.subcategory || effectiveSub || null);
       }
     }
-  }, [activeCategory, filters.subcategory, urlVersion]);
+  }, [activeCategory, filters.subcategory, categories, urlVersion]);
 
   // Sync womenCategoryFilter and bottomSubcategoryFilter with filters.subcategory or URL path/hash
   useEffect(() => {
@@ -437,7 +576,7 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
           setBottomSubcategoryFilter(null);
         }
       } else {
-        const match = WOMEN_CATEGORIES.find(
+        const match = effectiveWomenCategories.find(
           (c) =>
             c.id === effectiveSub ||
             c.name.toLowerCase() === effectiveSub ||
@@ -452,12 +591,12 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
             setBottomSubcategoryFilter(null);
           }
         } else {
-          setWomenCategoryFilter(null);
+          setWomenCategoryFilter(filters.subcategory || effectiveSub || null);
           setBottomSubcategoryFilter(null);
         }
       }
     }
-  }, [activeCategory, filters.subcategory, urlVersion]);
+  }, [activeCategory, filters.subcategory, effectiveWomenCategories, urlVersion]);
 
   const handleSelectWomenCategory = (catId: string) => {
     const nextVal = womenCategoryFilter === catId ? null : catId;
@@ -465,7 +604,7 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
     if (nextVal !== 'bottom') {
       setBottomSubcategoryFilter(null);
     }
-    const catObj = WOMEN_CATEGORIES.find((c) => c.id === nextVal);
+    const catObj = effectiveWomenCategories.find((c) => c.id === nextVal);
     setFilters((prev) => ({ ...prev, subcategory: catObj ? catObj.name : null, fabric: null }));
     if (nextVal) {
       pushHashUrl(`#/women/${nextVal}`);
@@ -802,8 +941,13 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
         } else if (bottomSubcategoryFilter === 'leggings') {
           const isLeggings = sub === 'leggings' || sub === 'legging' || p.tags?.some((t) => t.toLowerCase() === 'legging' || t.toLowerCase() === 'leggings' || t.toLowerCase() === 'churidar' || t.toLowerCase() === 'tights') || lowerName.includes('legging') || lowerName.includes('tights');
           if (!isLeggings) return false;
-        } else {
-          // Bottom landing page shows only the 4 graphical category cards - no products until selected
+        }
+      } else {
+        const targetLower = womenCategoryFilter.trim().toLowerCase();
+        const targetSlug = targetLower.replace(/[\s-]+/g, '');
+        const pSubLower = (p.subcategory || '').trim().toLowerCase();
+        const pSubSlug = pSubLower.replace(/[\s-]+/g, '');
+        if (pSubLower !== targetLower && pSubSlug !== targetSlug) {
           return false;
         }
       }
@@ -1084,7 +1228,7 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
                       </button>
                       <span className="text-stone-400">&gt;</span>
                       <span className="text-[#B91C1C] font-semibold">
-                        {WOMEN_CATEGORIES.find((c) => c.id === womenCategoryFilter)?.name || womenCategoryFilter}
+                        {effectiveWomenCategories.find((c) => c.id === womenCategoryFilter)?.name || womenCategoryFilter}
                       </span>
                       {bottomSubcategoryFilter && (
                         <>
@@ -1105,10 +1249,10 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
                     </button>
                   </div>
 
-                  {/* Single-line Horizontal Navigation Menu for remaining 6 Women subcategories */}
+                  {/* Single-line Horizontal Navigation Menu for remaining Women subcategories */}
                   <div className="w-full overflow-x-auto scrollbar-none mt-2.5 pt-2 border-t border-stone-200/60">
                     <div className="flex items-center gap-2 sm:gap-2.5 text-xs font-sans whitespace-nowrap min-w-max">
-                      {WOMEN_CATEGORIES.filter((c) => c.id !== womenCategoryFilter).map((c, idx, arr) => (
+                      {effectiveWomenCategories.filter((c) => c.id !== womenCategoryFilter).map((c, idx, arr) => (
                         <React.Fragment key={c.id}>
                           <button
                             type="button"
@@ -1147,7 +1291,7 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
                       </button>
                       <span className="text-stone-400">&gt;</span>
                       <span className="text-[#B91C1C] font-semibold">
-                        {DEFAULT_MEN_CATEGORY_ITEMS.find((c) => c.name.toLowerCase() === menCategoryFilter.toLowerCase())?.name || menCategoryFilter}
+                        {effectiveMenCategories.find((c) => c.name.toLowerCase() === menCategoryFilter.toLowerCase())?.name || menCategoryFilter}
                       </span>
                     </nav>
 
@@ -1163,7 +1307,7 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
                   {/* Single-line Horizontal Navigation Menu for remaining Men subcategories */}
                   <div className="w-full overflow-x-auto scrollbar-none mt-2.5 pt-2 border-t border-stone-200/60">
                     <div className="flex items-center gap-2 sm:gap-2.5 text-xs font-sans whitespace-nowrap min-w-max">
-                      {DEFAULT_MEN_CATEGORY_ITEMS.filter((c) => c.name.toLowerCase() !== menCategoryFilter.toLowerCase()).map((c, idx, arr) => (
+                      {effectiveMenCategories.filter((c) => c.name.toLowerCase() !== menCategoryFilter.toLowerCase()).map((c, idx, arr) => (
                         <React.Fragment key={c.id}>
                           <button
                             type="button"
@@ -1202,7 +1346,7 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
                       </button>
                       <span className="text-stone-400">&gt;</span>
                       <span className="text-[#B91C1C] font-semibold">
-                        {DEFAULT_WESTERN_CATEGORY_ITEMS.find((c) => c.name.toLowerCase() === westernCategoryFilter.toLowerCase())?.name || westernCategoryFilter}
+                        {effectiveWesternCategories.find((c) => c.name.toLowerCase() === westernCategoryFilter.toLowerCase())?.name || westernCategoryFilter}
                       </span>
                     </nav>
 
@@ -1218,7 +1362,7 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
                   {/* Single-line Horizontal Navigation Menu for remaining Western subcategories */}
                   <div className="w-full overflow-x-auto scrollbar-none mt-2.5 pt-2 border-t border-stone-200/60">
                     <div className="flex items-center gap-2 sm:gap-2.5 text-xs font-sans whitespace-nowrap min-w-max">
-                      {DEFAULT_WESTERN_CATEGORY_ITEMS.filter((c) => c.name.toLowerCase() !== westernCategoryFilter.toLowerCase()).map((c, idx, arr) => (
+                      {effectiveWesternCategories.filter((c) => c.name.toLowerCase() !== westernCategoryFilter.toLowerCase()).map((c, idx, arr) => (
                         <React.Fragment key={c.id}>
                           <button
                             type="button"
@@ -1243,11 +1387,11 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
                   : activeCategory === 'women' && womenCategoryFilter === 'bottom'
                   ? (bottomSubcategoryFilter ? `Bottoms · ${WOMEN_BOTTOM_SUBCATEGORIES.find((s) => s.id === bottomSubcategoryFilter)?.name}` : 'Bottom')
                   : activeCategory === 'women' && womenCategoryFilter
-                  ? WOMEN_CATEGORIES.find((c) => c.id === womenCategoryFilter)?.name || currentHeadline.title
+                  ? effectiveWomenCategories.find((c) => c.id === womenCategoryFilter)?.name || currentHeadline.title
                   : activeCategory === 'men' && menCategoryFilter
-                  ? (DEFAULT_MEN_CATEGORY_ITEMS.find((c) => c.name.toLowerCase() === menCategoryFilter.toLowerCase())?.name || menCategoryFilter)
+                  ? (effectiveMenCategories.find((c) => c.name.toLowerCase() === menCategoryFilter.toLowerCase())?.name || menCategoryFilter)
                   : activeCategory === 'western-wear' && westernCategoryFilter
-                  ? (DEFAULT_WESTERN_CATEGORY_ITEMS.find((c) => c.name.toLowerCase() === westernCategoryFilter.toLowerCase())?.name || westernCategoryFilter)
+                  ? (effectiveWesternCategories.find((c) => c.name.toLowerCase() === westernCategoryFilter.toLowerCase())?.name || westernCategoryFilter)
                   : currentHeadline.title}
               </h1>
               {currentHeadline.subtitle || (activeCategory === 'men' && menCategoryFilter) || (activeCategory === 'western-wear' && westernCategoryFilter) ? (
@@ -1275,9 +1419,9 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
                       ? 'Ultra-soft combed cotton churidar leggings, seamless high-waist ankle tights, and metallic gold shimmer festive leggings.'
                       : 'Tailored raw silk trousers, denim jeans, flowing palazzos, and comfortable churidar leggings designed to complement Eastern pret.'
                     : activeCategory === 'men' && menCategoryFilter
-                    ? (DEFAULT_MEN_CATEGORY_ITEMS.find((c) => c.name.toLowerCase() === menCategoryFilter.toLowerCase())?.defaultDescription || 'Contemporary Pakistani menswear crafted for every occasion.')
+                    ? (effectiveMenCategories.find((c) => c.name.toLowerCase() === menCategoryFilter.toLowerCase())?.defaultDescription || 'Contemporary Pakistani menswear crafted for every occasion.')
                     : activeCategory === 'western-wear' && westernCategoryFilter
-                    ? (DEFAULT_WESTERN_CATEGORY_ITEMS.find((c) => c.name.toLowerCase() === westernCategoryFilter.toLowerCase())?.defaultDescription || 'Contemporary Pakistani Western silhouettes crafted for modern elegance.')
+                    ? (effectiveWesternCategories.find((c) => c.name.toLowerCase() === westernCategoryFilter.toLowerCase())?.defaultDescription || 'Contemporary Pakistani Western silhouettes crafted for modern elegance.')
                     : currentHeadline.subtitle}
                 </p>
               ) : null}
@@ -1297,20 +1441,20 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
             ) : womenCategoryFilter && isCategoryComingSoon('women', womenCategoryFilter) ? (
               <div className="mt-4 max-w-5xl mx-auto text-left">
                 <CategoryComingSoonView
-                  title={WOMEN_CATEGORIES.find((c) => c.id === womenCategoryFilter)?.name || womenCategoryFilter}
+                  title={effectiveWomenCategories.find((c) => c.id === womenCategoryFilter)?.name || womenCategoryFilter}
                   subtitle="ROSHI’S WOMEN’S PREVIEW"
                   tagline="STAY CONNECTED · COMING SOON"
-                  description={`Our atelier is currently putting the finishing touches on new designs for ${WOMEN_CATEGORIES.find((c) => c.id === womenCategoryFilter)?.name || womenCategoryFilter}. Sign up for early access.`}
+                  description={`Our atelier is currently putting the finishing touches on new designs for ${effectiveWomenCategories.find((c) => c.id === womenCategoryFilter)?.name || womenCategoryFilter}. Sign up for early access.`}
                   coverImage={resolveSubcategoryRepresentativeImage('women', womenCategoryFilter, subcategoryResolverSources)}
                   onBackToAll={handleClearWomenCategory}
                   backLabel="All Women’s Categories"
                 />
               </div>
             ) : !womenCategoryFilter ? (
-              /* Main Women Category Page: Display all 7 existing subcategory cards exactly as they currently appear */
+              /* Main Women Category Page: Display all subcategory cards */
               <div className="mt-7 max-w-6xl mx-auto">
                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-7 gap-2.5 sm:gap-3">
-                  {WOMEN_CATEGORIES.map((cat) => {
+                  {effectiveWomenCategories.map((cat) => {
                     const isSelected = womenCategoryFilter === cat.id;
                     const activeImageUrl = resolveSubcategoryRepresentativeImage('women', cat.id, subcategoryResolverSources);
                     const hasImage = Boolean(activeImageUrl && activeImageUrl.trim() !== '');
@@ -1443,15 +1587,16 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
                   </p>
                 </div>
 
-                {/* The 6 Category Cards Grid: 2 columns on mobile, 3 columns on tablet/desktop */}
+                {/* The Category Cards Grid: 2 columns on mobile, 3 columns on tablet/desktop */}
                 <div className="grid grid-cols-2 md:grid-cols-3 gap-3 sm:gap-5 lg:gap-6">
-                  {DEFAULT_WESTERN_CATEGORY_ITEMS.map((cat, idx) => {
-                    const activeImageUrl = resolveWesternCategoryActiveImage(
-                      cat.id,
-                      cat.name,
-                      subcategoryImages,
-                      categories
-                    );
+                  {effectiveWesternCategories.map((cat, idx) => {
+                    const activeImageUrl =
+                      resolveWesternCategoryActiveImage(
+                        cat.id,
+                        cat.name,
+                        subcategoryImages,
+                        categories
+                      ) || cat.defaultImage;
                     const hasImage = Boolean(activeImageUrl && activeImageUrl.trim() !== '');
                     const isSubComingSoon = isCategoryComingSoon('western-wear', cat.name);
 
@@ -1557,15 +1702,16 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
                   </p>
                 </div>
 
-                {/* The 10 Category Cards Grid: 2 columns on mobile, 3 columns on tablet/desktop */}
+                {/* The Category Cards Grid: 2 columns on mobile, 3 columns on tablet/desktop */}
                 <div className="grid grid-cols-2 md:grid-cols-3 gap-3 sm:gap-5 lg:gap-6">
-                  {DEFAULT_MEN_CATEGORY_ITEMS.map((cat, idx) => {
-                    const activeImageUrl = resolveMenCategoryActiveImage(
-                      cat.id,
-                      cat.name,
-                      menCategoryVisuals,
-                      categories
-                    );
+                  {effectiveMenCategories.map((cat, idx) => {
+                    const activeImageUrl =
+                      resolveMenCategoryActiveImage(
+                        cat.id,
+                        cat.name,
+                        menCategoryVisuals,
+                        categories
+                      ) || cat.defaultImage;
                     const hasImage = Boolean(activeImageUrl && activeImageUrl.trim() !== '');
                     const isSubComingSoon = isCategoryComingSoon('men', cat.name);
 
@@ -1688,13 +1834,13 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
 
                 {/* Sophisticated Category Banner Card */}
                 {(() => {
-                  const catMeta = DEFAULT_KIDS_CATEGORY_ITEMS.find(
+                  const catMeta = effectiveKidsCategories.find(
                     (c) => c.name.toLowerCase() === kidsCategoryFilter.toLowerCase()
                   );
-                  const catIdx = DEFAULT_KIDS_CATEGORY_ITEMS.findIndex(
-                    (c) => c.name.toLowerCase() === kidsCategoryFilter.toLowerCase()
-                  );
-                  const activeImg = resolveSubcategoryRepresentativeImage('kids', catMeta?.id || kidsCategoryFilter, subcategoryResolverSources);
+                  const activeImg =
+                    resolveSubcategoryRepresentativeImage('kids', catMeta?.id || kidsCategoryFilter, subcategoryResolverSources) ||
+                    catMeta?.defaultImage ||
+                    '';
 
                   return (
                     <div className="relative overflow-hidden rounded-xs border border-[#C9AA72]/40 shadow-xl bg-[#171213] mb-6">
@@ -1752,8 +1898,11 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
 
                 {/* The 3 Primary Graphical Category Cards Grid: Girls, Boys, Unisex (Single row on mobile & desktop) */}
                 <div className="grid grid-cols-3 gap-2 sm:gap-4 md:gap-6">
-                  {DEFAULT_KIDS_CATEGORY_ITEMS.map((cat) => {
-                    const activeImageUrl = resolveSubcategoryRepresentativeImage('kids', cat.id, subcategoryResolverSources);
+                  {effectiveKidsCategories.map((cat) => {
+                    const activeImageUrl =
+                      resolveSubcategoryRepresentativeImage('kids', cat.id, subcategoryResolverSources) ||
+                      cat.defaultImage ||
+                      '';
                     const hasImage = Boolean(activeImageUrl && activeImageUrl.trim() !== '');
 
                     return (
@@ -1833,10 +1982,29 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
             )
           ) : activeCategory === 'herbal-oil' ? (
             (() => {
-              const effectiveHairCareCategories =
+              const baseHairCareCategories =
                 hairCareSubcategories && hairCareSubcategories.length >= 6
                   ? hairCareSubcategories
                   : DEFAULT_HAIR_CARE_CATEGORY_ITEMS;
+              const customHairCareCategories: HairCareCategoryItem[] = getCustomSubcategoriesForDepartment(
+                'herbal-oil',
+                baseHairCareCategories.flatMap((c) => [c.id, c.name])
+              ).map((c) => ({
+                id: c.id,
+                name: c.name,
+                tagline: c.tagline || 'Botanical Hair Care',
+                symbol: (c.symbol || c.name.slice(0, 2)).toUpperCase(),
+                image: c.image || c.images?.[0] || '',
+                defaultImage: c.image || c.images?.[0] || '',
+                iconImage: undefined,
+                defaultDescription: c.description || 'Pure organic botanical hair care.',
+                images: c.images || [],
+                videos: c.videos || [],
+              }));
+              const effectiveHairCareCategories: HairCareCategoryItem[] = [
+                ...baseHairCareCategories,
+                ...customHairCareCategories,
+              ];
 
               return (
                 <div className="mt-4 max-w-6xl mx-auto text-left">
@@ -1851,16 +2019,65 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
                         const targetSlug = target.replace(/[\s-]+/g, '');
                         return cName === target || cId === target || cSlug === targetSlug;
                       });
+                      const storeCatMeta = categories.find(
+                        (c) =>
+                          c.department === 'herbal-oil' &&
+                          (c.name.toLowerCase().trim() === target ||
+                            c.id.toLowerCase().trim() === target ||
+                            c.name.toLowerCase().replace(/[\s-]+/g, '') === target.replace(/[\s-]+/g, ''))
+                      );
                       const CategoryIcon = getHairCareCategoryIcon(catMeta?.name || hairCareCategoryFilter);
                       const activeImg = resolveSubcategoryRepresentativeImage(
                         'herbal-oil',
                         catMeta?.id || hairCareCategoryFilter,
                         subcategoryResolverSources
                       );
-                      const extraImages = (catMeta?.images && catMeta.images.length > 0)
-                        ? catMeta.images.slice(0, 20)
-                        : (activeImg ? [activeImg] : []);
-                      const extraVideos = (catMeta?.videos || []).slice(0, 5);
+                      const isVideoUrl = (url: string) =>
+                        url.startsWith('data:video/') ||
+                        /\.(mp4|webm|mov|mkv|avi|3gp|ogv)(\?.*)?$/i.test(url);
+
+                      const rawPhotoCandidates = [
+                        ...(catMeta?.images || []),
+                        ...(storeCatMeta?.images || []),
+                        catMeta?.image || '',
+                        storeCatMeta?.image || '',
+                        ...sortedProducts.flatMap((p) => p.images || []),
+                      ];
+
+                      const rawVideoCandidates = [
+                        ...(catMeta?.videos || []),
+                        ...(storeCatMeta?.videos || []),
+                        ...sortedProducts.flatMap((p) => p.videos || []),
+                      ];
+
+                      const photoSet = new Set<string>();
+                      const videoSet = new Set<string>();
+                      const galleryPhotos: string[] = [];
+                      const galleryVideos: string[] = [];
+
+                      for (const raw of rawPhotoCandidates) {
+                        const clean = typeof raw === 'string' ? raw.trim() : '';
+                        if (!clean) continue;
+                        if (isVideoUrl(clean)) {
+                          if (!videoSet.has(clean)) {
+                            videoSet.add(clean);
+                            galleryVideos.push(clean);
+                          }
+                        } else if (!photoSet.has(clean)) {
+                          photoSet.add(clean);
+                          galleryPhotos.push(clean);
+                        }
+                      }
+
+                      for (const raw of rawVideoCandidates) {
+                        const clean = typeof raw === 'string' ? raw.trim() : '';
+                        if (!clean || videoSet.has(clean)) continue;
+                        videoSet.add(clean);
+                        galleryVideos.push(clean);
+                      }
+
+                      const totalMediaImagesCount = galleryPhotos.length;
+                      const totalMediaVideosCount = galleryVideos.length;
 
                       return (
                         <div className="space-y-6">
@@ -1890,40 +2107,12 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
                               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs text-[#B91C1C] hover:text-white hover:bg-[#B91C1C] border border-[#B91C1C]/40 font-medium tracking-wide uppercase transition-all cursor-pointer shadow-2xs"
                             >
                               <ChevronLeft className="w-3.5 h-3.5" />
-                              <span>Back to All 6 Categories</span>
+                              <span>Back to Hair Care</span>
                             </button>
                           </div>
 
-                          {/* Quick Category Switcher Tabs */}
-                          <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none">
-                            {effectiveHairCareCategories.map((cat) => {
-                              const isSelected =
-                                hairCareCategoryFilter?.toLowerCase() === cat.name.toLowerCase();
-                              const Icon = getHairCareCategoryIcon(cat.name);
-                              return (
-                                <button
-                                  key={cat.id}
-                                  type="button"
-                                  onClick={() => handleSelectHairCareCategory(cat.name)}
-                                  className={`px-3.5 py-1.5 rounded-full text-xs font-medium tracking-wide transition-all whitespace-nowrap cursor-pointer flex items-center gap-2 ${
-                                    isSelected
-                                      ? 'bg-[#B91C1C] text-white shadow-xs font-semibold'
-                                      : 'bg-stone-100 text-[#211C1D] hover:bg-stone-200 border border-stone-200'
-                                  }`}
-                                >
-                                  {cat.iconImage ? (
-                                    <img src={cat.iconImage} alt={cat.name} className="w-3.5 h-3.5 object-contain" />
-                                  ) : (
-                                    <Icon className="w-3.5 h-3.5 text-[#C9AA72]" />
-                                  )}
-                                  <span>{cat.name}</span>
-                                </button>
-                              );
-                            })}
-                          </div>
-
                           {/* Category Hero Banner */}
-                          <div className="relative overflow-hidden rounded-2xl border border-[#C9AA72]/40 shadow-xl bg-[#171213]">
+                          <div className="relative overflow-hidden rounded-2xl border border-[#C9AA72]/40 shadow-lg bg-[#171213]">
                             {activeImg && (
                               <img
                                 src={activeImg}
@@ -1935,11 +2124,11 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
                             <div className="absolute top-0 left-0 right-0 h-[1px] bg-gradient-to-r from-transparent via-[#C9AA72]/60 to-transparent" />
                             <div className="absolute bottom-0 left-0 right-0 h-[1px] bg-gradient-to-r from-transparent via-[#B91C1C]/40 to-transparent" />
 
-                            <div className="relative z-10 p-6 sm:p-10 lg:p-12 max-w-3xl">
-                              <div className="flex items-center gap-2.5 mb-3">
-                                <div className="w-9 h-9 rounded-xl bg-black/60 border border-[#C9AA72]/60 flex items-center justify-center text-[#C9AA72] shadow-xs">
+                            <div className="relative z-10 p-5 sm:p-8 lg:p-10 max-w-3xl">
+                              <div className="flex items-center gap-2.5 mb-2.5">
+                                <div className="w-8 h-8 rounded-xl bg-black/60 border border-[#C9AA72]/60 flex items-center justify-center text-[#C9AA72] shadow-xs">
                                   {catMeta?.iconImage ? (
-                                    <img src={catMeta.iconImage} alt={catMeta.name} className="w-5 h-5 object-contain" />
+                                    <img src={catMeta.iconImage} alt={catMeta.name} className="w-4 h-4 object-contain" />
                                   ) : (
                                     <CategoryIcon className="w-4 h-4 text-[#C9AA72]" />
                                   )}
@@ -1949,162 +2138,45 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
                                 </span>
                               </div>
 
-                              <h1 className="font-serif text-3xl sm:text-5xl lg:text-6xl text-white font-medium tracking-wide drop-shadow-sm leading-tight uppercase">
+                              <h1 className="font-serif text-2xl sm:text-4xl lg:text-5xl text-white font-medium tracking-wide drop-shadow-sm leading-tight uppercase">
                                 {hairCareCategoryFilter}
                               </h1>
 
                               {catMeta?.defaultDescription && (
-                                <p className="font-sans text-xs sm:text-sm text-stone-300 max-w-xl leading-relaxed mt-3">
+                                <p className="font-sans text-xs sm:text-sm text-stone-300 max-w-xl leading-relaxed mt-2.5">
                                   {catMeta.defaultDescription}
                                 </p>
                               )}
 
-                              <div className="flex flex-wrap items-center gap-4 mt-4 pt-3 border-t border-white/10 text-xs text-stone-300 font-mono">
+                              <div className="flex flex-wrap items-center gap-4 mt-3.5 pt-3 border-t border-white/10 text-xs text-stone-300 font-mono">
                                 <span className="flex items-center gap-1.5 text-[#E6C987]">
                                   <ImageIcon className="w-3.5 h-3.5" />
-                                  <span>{extraImages.length} of 20 Photos Available</span>
+                                  <span>{sortedProducts.length} {sortedProducts.length === 1 ? 'Product' : 'Products'}</span>
                                 </span>
                                 <span className="flex items-center gap-1.5 text-stone-300">
-                                  <Film className="w-3.5 h-3.5 text-[#C9AA72]" />
-                                  <span>{extraVideos.length} of 5 Videos Available</span>
+                                  <span>{totalMediaImagesCount} {totalMediaImagesCount === 1 ? 'Photo' : 'Photos'}</span>
                                 </span>
-                              </div>
-                            </div>
-                          </div>
-
-                          {/* PURCHASABLE HAIR CARE PRODUCTS (Buy Now & Add to Cart on real products only — never on cover images, gallery photos, or videos) */}
-                          {sortedProducts.length > 0 && (
-                            <div className="p-5 sm:p-7 bg-white rounded-2xl border border-stone-200 shadow-xs">
-                              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-5 pb-3 border-b border-stone-100">
-                                <div>
-                                  <span className="text-[10px] uppercase tracking-[0.25em] text-[#B91C1C] font-semibold block mb-1">
-                                    Shop {hairCareCategoryFilter}
+                                {totalMediaVideosCount > 0 && (
+                                  <span className="flex items-center gap-1.5 text-stone-300">
+                                    <Film className="w-3.5 h-3.5 text-[#C9AA72]" />
+                                    <span>{totalMediaVideosCount} {totalMediaVideosCount === 1 ? 'Video' : 'Videos'}</span>
                                   </span>
-                                  <h2 className="font-serif text-xl sm:text-2xl text-stone-900 font-bold">
-                                    Available {hairCareCategoryFilter} Products
-                                  </h2>
-                                </div>
-                                <span className="text-xs font-mono font-semibold px-3 py-1 rounded-full bg-stone-100 text-stone-700 border border-stone-200 w-fit">
-                                  {sortedProducts.length} {sortedProducts.length === 1 ? 'Product' : 'Products'}
-                                </span>
-                              </div>
-                              <div className="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-5">
-                                {sortedProducts.map((product) => (
-                                  <ProductCard key={product.id} product={product} />
-                                ))}
+                                )}
                               </div>
                             </div>
-                          )}
-
-                          {/* 1. UP TO 20 PHOTOS GALLERY (FOR THIS SPECIFIC CATEGORY) */}
-                          <div className="p-5 sm:p-7 bg-white rounded-2xl border border-stone-200 shadow-xs">
-                            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-5 pb-3 border-b border-stone-100">
-                              <div>
-                                <div className="flex items-center gap-2 mb-1">
-                                  <ImageIcon className="w-4 h-4 text-[#B91C1C]" />
-                                  <h2 className="font-serif text-xl sm:text-2xl text-stone-900 font-bold">
-                                    {hairCareCategoryFilter} Photos
-                                  </h2>
-                                </div>
-                                <p className="text-xs text-stone-500 font-sans">
-                                  High-resolution formulation &amp; botanical photography (Up to 20 images). Click any photo to enlarge.
-                                </p>
-                              </div>
-                              <span className="text-xs font-mono font-semibold px-3 py-1 rounded-full bg-stone-100 text-stone-700 border border-stone-200 w-fit">
-                                {extraImages.length} / 20 Photos
-                              </span>
-                            </div>
-
-                            {extraImages.length > 0 ? (
-                              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 sm:gap-4">
-                                {extraImages.map((img, iIdx) => (
-                                  <button
-                                    key={iIdx}
-                                    type="button"
-                                    onClick={() =>
-                                      setHairCareLightboxMedia({
-                                        type: 'image',
-                                        url: img,
-                                        title: `${hairCareCategoryFilter} · Photo #${iIdx + 1}`,
-                                      })
-                                    }
-                                    className="group relative aspect-[3/4] rounded-xl overflow-hidden border border-stone-200 bg-stone-100 shadow-2xs hover:shadow-md hover:border-[#C9AA72] transition-all cursor-zoom-in text-left"
-                                    aria-label={`View photo ${iIdx + 1} of ${hairCareCategoryFilter}`}
-                                  >
-                                    <img
-                                      src={img}
-                                      alt={`${hairCareCategoryFilter} photo ${iIdx + 1}`}
-                                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-                                      loading="lazy"
-                                    />
-                                    <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity" />
-                                    <div className="absolute bottom-2 left-2 right-2 flex items-center justify-between text-[10px] text-white font-mono opacity-0 group-hover:opacity-100 transition-opacity">
-                                      <span className="bg-black/70 px-1.5 py-0.5 rounded">#{iIdx + 1}</span>
-                                      <span className="text-[#C9AA72] font-sans font-medium">Zoom 🔍</span>
-                                    </div>
-                                  </button>
-                                ))}
-                              </div>
-                            ) : (
-                              <div className="py-12 text-center text-stone-500 text-sm">
-                                <ImageIcon className="w-8 h-8 text-stone-300 mx-auto mb-2" />
-                                <p>No photos uploaded yet for {hairCareCategoryFilter}.</p>
-                              </div>
-                            )}
                           </div>
 
-                          {/* 2. UP TO 5 VIDEOS UNDERNEATH (FOR THIS SPECIFIC CATEGORY ONLY) */}
-                          <div className="p-5 sm:p-7 bg-[#161213] rounded-2xl border border-[#C9AA72]/40 shadow-xl">
-                            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-5 pb-3 border-b border-stone-800">
-                              <div>
-                                <div className="flex items-center gap-2 mb-1">
-                                  <Film className="w-4 h-4 text-[#C9AA72]" />
-                                  <h2 className="font-serif text-xl sm:text-2xl text-white font-bold">
-                                    {hairCareCategoryFilter} Video Reels
-                                  </h2>
-                                </div>
-                                <p className="text-xs text-stone-400 font-sans">
-                                  Application routines, texture demonstration, and customer results (Up to 5 videos, ≤ 90s each).
-                                </p>
-                              </div>
-                              <span className="text-xs font-mono font-semibold px-3 py-1 rounded-full bg-black/60 text-amber-300 border border-[#C9AA72]/40 w-fit">
-                                {extraVideos.length} / 5 Videos
-                              </span>
-                            </div>
-
-                            {extraVideos.length > 0 ? (
-                              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
-                                {extraVideos.map((vid, vIdx) => (
-                                  <div
-                                    key={vIdx}
-                                    className="aspect-video bg-black rounded-xl overflow-hidden border border-stone-700 shadow-md relative group flex flex-col justify-end"
-                                  >
-                                    <video
-                                      src={vid}
-                                      controls
-                                      playsInline
-                                      preload="metadata"
-                                      className="w-full h-full object-contain bg-black"
-                                    />
-                                    <div className="absolute top-2 left-2 pointer-events-none flex items-center gap-1.5 bg-black/85 backdrop-blur-xs px-2 py-0.5 rounded-full border border-[#C9AA72]/40">
-                                      <Film className="w-2.5 h-2.5 text-[#C9AA72]" />
-                                      <span className="text-[9px] font-mono text-amber-300 font-semibold uppercase">
-                                        {hairCareCategoryFilter} #{vIdx + 1}
-                                      </span>
-                                    </div>
-                                    <div className="absolute top-2 right-2 pointer-events-none bg-black/80 px-1.5 py-0.5 rounded text-[9px] font-mono text-stone-300 border border-white/10">
-                                      ≤ 90s
-                                    </div>
-                                  </div>
-                                ))}
-                              </div>
-                            ) : (
-                              <div className="py-12 text-center text-stone-400 text-sm">
-                                <Film className="w-8 h-8 text-stone-600 mx-auto mb-2" />
-                                <p>No video reels uploaded yet for {hairCareCategoryFilter}.</p>
-                              </div>
-                            )}
-                          </div>
+                          {/* E-Commerce Product Grid (2-col Mobile, 4-col Laptop/Desktop) + Product Lookbook Views */}
+                          <HairCareDirectMediaGallery
+                            subcategoryName={hairCareCategoryFilter}
+                            photos={galleryPhotos}
+                            videos={galleryVideos}
+                            products={sortedProducts}
+                            sortBy={filters.sortBy}
+                            onSortChange={(nextSort) =>
+                              setFilters((prev) => ({ ...prev, sortBy: nextSort }))
+                            }
+                          />
                         </div>
                       );
                     })()
@@ -2120,7 +2192,7 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
                           Explore Hair Care by Category
                         </h2>
                         <p className="text-xs sm:text-sm text-stone-600 max-w-xl mx-auto mt-2 font-sans">
-                          Select any category below to view up to 20 high-resolution photos, 5 video reels, and formulations.
+                          Select any category below to shop all products, images, and videos directly.
                         </p>
                       </div>
 
@@ -2192,7 +2264,7 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
                                 {/* Desktop Full Action */}
                                 <div className="hidden sm:flex mt-3 pt-2.5 border-t border-white/20 items-center justify-between text-xs text-stone-300 font-sans">
                                   <span className="text-stone-300 group-hover:text-white font-medium">
-                                    Open {cat.name} Gallery &amp; Products
+                                    Explore {cat.name}
                                   </span>
                                   <span className="text-[#C9AA72] group-hover:translate-x-1 transition-transform font-bold text-base">
                                     →
@@ -2224,316 +2296,195 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
             })()
           ) : activeCategory === 'accessories' ? (
             accessoryCategoryFilter ? (
-              !accessoryGenderFilter ? (
-                /* SCREEN 2: Accessory Sub-Category Header + Exactly TWO Graphical Category Cards (MEN & WOMEN) side-by-side */
-                <div className="mt-4 max-w-5xl mx-auto text-left">
-                  {/* Breadcrumbs & Back Navigation */}
-                  <div className="flex flex-wrap items-center justify-between gap-3 mb-6 pb-3 border-b border-[#211C1D]/10">
-                    <nav className="flex items-center gap-2 text-xs font-sans text-stone-600">
-                      <button
-                        onClick={() => navigate('home')}
-                        className="hover:text-[#B91C1C] transition-colors cursor-pointer"
-                      >
-                        Home
-                      </button>
-                      <span>/</span>
-                      <button
-                        onClick={handleClearAccessoryCategory}
-                        className="hover:text-[#B91C1C] transition-colors cursor-pointer font-medium"
-                      >
-                        Other Accessories
-                      </button>
-                      <span>/</span>
-                      <span className="text-[#B91C1C] font-semibold">{accessoryCategoryFilter}</span>
-                    </nav>
+              /* DIRECT SUBCATEGORY PRODUCT GRID FOR OTHER ACCESSORIES (Matching Hair Care → Hair Oil) */
+              (() => {
+                const target = (accessoryCategoryFilter || '').toLowerCase().trim();
+                const matchedCatItems = activeAccessoryItems.filter(
+                  (c) =>
+                    c.name.toLowerCase().trim() === target ||
+                    c.id.toLowerCase().trim() === target ||
+                    matchAccessorySubcategory(c.name, accessoryCategoryFilter)
+                );
+                const catMeta = matchedCatItems[0];
+                const matchedStoreCats = categories.filter(
+                  (c) =>
+                    c.department === 'accessories' &&
+                    (c.name.toLowerCase().trim() === target ||
+                      c.id.toLowerCase().trim() === target ||
+                      matchAccessorySubcategory(c.name, accessoryCategoryFilter))
+                );
+                const activeImg = catMeta
+                  ? resolveSubcategoryRepresentativeImage(
+                      'accessories',
+                      catMeta.id,
+                      subcategoryResolverSources
+                    )
+                  : '';
+                const isVideoUrl = (url: string) =>
+                  url.startsWith('data:video/') ||
+                  /\.(mp4|webm|mov|mkv|avi|3gp|ogv)(\?.*)?$/i.test(url);
 
-                    <button
-                      onClick={handleClearAccessoryCategory}
-                      className="inline-flex items-center gap-1.5 text-xs text-[#B91C1C] hover:text-[#7F1D1D] font-medium tracking-wide uppercase cursor-pointer"
-                    >
-                      <ChevronLeft className="w-4 h-4" />
-                      <span>All Accessories Categories</span>
-                    </button>
-                  </div>
+                const rawPhotoCandidates = [
+                  ...matchedCatItems.flatMap((c) => [...(c.images || []), c.image || '']),
+                  ...matchedStoreCats.flatMap((c) => [...(c.images || []), c.image || '']),
+                  ...sortedProducts.flatMap((p) => p.images || []),
+                ];
+                const rawVideoCandidates = [
+                  ...matchedCatItems.flatMap((c) => c.videos || []),
+                  ...matchedStoreCats.flatMap((c) => c.videos || []),
+                  ...sortedProducts.flatMap((p) => p.videos || []),
+                ];
 
-                  {/* Editorial Section Introduction */}
-                  {(() => {
-                    const catMeta = activeAccessoryItems.find(
-                      (c) => c.name.toLowerCase() === accessoryCategoryFilter.toLowerCase()
-                    );
-                    const catIdx = activeAccessoryItems.findIndex(
-                      (c) => c.name.toLowerCase() === accessoryCategoryFilter.toLowerCase()
-                    );
-                    const tiles = getAccessoryGenderTiles(accessoryCategoryFilter);
+                const photoSet = new Set<string>();
+                const videoSet = new Set<string>();
+                const galleryPhotos: string[] = [];
+                const galleryVideos: string[] = [];
 
-                    return (
-                      <div>
-                        {/* Sub-Category Title & Overview Header */}
-                        <div className="text-center mb-8">
-                          <div className="flex items-center justify-center gap-2 mb-2">
-                            <span className="text-[10px] font-mono tracking-widest text-stone-500 bg-black/5 px-2 py-0.5 rounded-xs border border-stone-200">
-                              0{catIdx >= 0 ? (catIdx + 1 < 10 ? '0' + (catIdx + 1) : catIdx + 1) : '01'} / 10
-                            </span>
-                            <span className="w-6 h-[1px] bg-[#C9AA72]" />
-                            <span className="text-[11px] font-sans font-semibold tracking-[0.25em] text-[#B91C1C] uppercase">
-                              {catMeta?.tagline || 'ROSHI’S LUXURY ACCESSORIES'}
-                            </span>
-                          </div>
-                          <h1 className="font-serif text-3xl sm:text-4xl lg:text-5xl text-[#211C1D] font-medium tracking-wide uppercase mb-2">
-                            {accessoryCategoryFilter}
-                          </h1>
-                          <p className="text-xs sm:text-sm text-stone-600 max-w-xl mx-auto font-sans leading-relaxed">
-                            Select <strong>Men</strong> or <strong>Women</strong> to explore our dedicated {accessoryCategoryFilter.toLowerCase()} styles.
-                          </p>
-                        </div>
+                for (const raw of rawPhotoCandidates) {
+                  const clean = typeof raw === 'string' ? raw.trim() : '';
+                  if (!clean) continue;
+                  if (isVideoUrl(clean)) {
+                    if (!videoSet.has(clean)) {
+                      videoSet.add(clean);
+                      galleryVideos.push(clean);
+                    }
+                  } else if (!photoSet.has(clean)) {
+                    photoSet.add(clean);
+                    galleryPhotos.push(clean);
+                  }
+                }
 
-                        {/* EXACTLY TWO GRAPHICAL CARDS: MEN & WOMEN SIDE-BY-SIDE (Matching Men's page graphical style) */}
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-5 sm:gap-8 max-w-4xl mx-auto mb-10">
-                          {/* 1. MEN GRAPHICAL CARD */}
-                          <button
-                            type="button"
-                            onClick={() => handleSelectAccessoryGender('men')}
-                            className="group relative overflow-hidden rounded-xs border text-left transition-all duration-500 cursor-pointer flex flex-col justify-end aspect-[4/5] sm:aspect-[3/4] bg-[#181213] shadow-md hover:shadow-2xl border-stone-200 hover:border-[#C9AA72]"
-                          >
-                            <img
-                              src={tiles.men.image}
-                              alt={tiles.men.fullTitle}
-                              className="absolute inset-0 w-full h-full object-cover object-center group-hover:scale-105 transition-transform duration-700 ease-out"
-                            />
-                            {/* Editorial Vignette & Luxury Gradients */}
-                            <div className="absolute inset-0 bg-gradient-to-t from-black/95 via-black/45 to-black/15 pointer-events-none" />
-                            <div className="absolute inset-0 bg-[#B91C1C]/15 opacity-0 group-hover:opacity-100 transition-opacity duration-300 pointer-events-none" />
+                for (const raw of rawVideoCandidates) {
+                  const clean = typeof raw === 'string' ? raw.trim() : '';
+                  if (!clean || videoSet.has(clean)) continue;
+                  videoSet.add(clean);
+                  galleryVideos.push(clean);
+                }
 
-                            {/* Top Badges */}
-                            <div className="absolute top-3 left-3 right-3 flex items-center justify-between pointer-events-none">
-                              <span className="text-[10px] font-mono font-medium text-white/90 bg-black/70 backdrop-blur-xs px-2.5 py-0.5 rounded-xs border border-white/10">
-                                01 / MEN
-                              </span>
-                              <span className="text-[9px] font-mono tracking-wider text-[#E8DCC4] bg-black/70 backdrop-blur-xs px-2 py-0.5 rounded-xs border border-[#C9AA72]/40">
-                                {tiles.men.symbol}
-                              </span>
-                            </div>
+                const totalMediaImagesCount = galleryPhotos.length;
+                const totalMediaVideosCount = galleryVideos.length;
 
-                            {/* Bottom Identity & Call to Action */}
-                            <div className="relative z-10 p-5 sm:p-6 w-full">
-                              <span className="text-[10px] sm:text-[11px] font-sans uppercase tracking-[0.2em] text-[#C9AA72] font-semibold block mb-1 truncate">
-                                {tiles.men.tagline}
-                              </span>
-                              <h2 className="font-serif text-3xl sm:text-4xl text-white font-medium leading-tight drop-shadow-sm group-hover:text-[#F5EFE6] transition-colors">
-                                MEN
-                              </h2>
-                              <p className="font-sans text-xs text-stone-300 mt-2 line-clamp-2 leading-relaxed opacity-90">
-                                {tiles.men.description}
-                              </p>
+                return (
+                  <div className="mt-4 max-w-6xl mx-auto text-left space-y-6">
+                    {/* Top Navigation & Breadcrumbs */}
+                    <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#211C1D]/10">
+                      <nav className="flex items-center gap-2 text-xs font-sans text-stone-600">
+                        <button
+                          onClick={() => navigate('home')}
+                          className="hover:text-[#B91C1C] transition-colors cursor-pointer"
+                        >
+                          Home
+                        </button>
+                        <span>→</span>
+                        <button
+                          onClick={handleClearAccessoryCategory}
+                          className="hover:text-[#B91C1C] transition-colors cursor-pointer font-medium"
+                        >
+                          Other Accessories
+                        </button>
+                        <span>→</span>
+                        <span className="text-[#B91C1C] font-semibold">{accessoryCategoryFilter}</span>
+                      </nav>
 
-                              <div className="mt-4 pt-3 border-t border-white/20 flex items-center justify-between text-xs text-stone-200 font-sans">
-                                <span className="text-stone-200 group-hover:text-white font-medium uppercase tracking-wider text-[11px]">
-                                  {tiles.men.buttonText}
-                                </span>
-                                <span className="opacity-80 group-hover:opacity-100 group-hover:translate-x-1.5 transition-all text-[#C9AA72] font-bold text-sm">
-                                  →
-                                </span>
-                              </div>
-                            </div>
-                          </button>
-
-                          {/* 2. WOMEN GRAPHICAL CARD */}
-                          <button
-                            type="button"
-                            onClick={() => handleSelectAccessoryGender('women')}
-                            className="group relative overflow-hidden rounded-xs border text-left transition-all duration-500 cursor-pointer flex flex-col justify-end aspect-[4/5] sm:aspect-[3/4] bg-[#181213] shadow-md hover:shadow-2xl border-stone-200 hover:border-[#C9AA72]"
-                          >
-                            <img
-                              src={tiles.women.image}
-                              alt={tiles.women.fullTitle}
-                              className="absolute inset-0 w-full h-full object-cover object-center group-hover:scale-105 transition-transform duration-700 ease-out"
-                            />
-                            {/* Editorial Vignette & Luxury Gradients */}
-                            <div className="absolute inset-0 bg-gradient-to-t from-black/95 via-black/45 to-black/15 pointer-events-none" />
-                            <div className="absolute inset-0 bg-[#B91C1C]/15 opacity-0 group-hover:opacity-100 transition-opacity duration-300 pointer-events-none" />
-
-                            {/* Top Badges */}
-                            <div className="absolute top-3 left-3 right-3 flex items-center justify-between pointer-events-none">
-                              <span className="text-[10px] font-mono font-medium text-white/90 bg-black/70 backdrop-blur-xs px-2.5 py-0.5 rounded-xs border border-white/10">
-                                02 / WOMEN
-                              </span>
-                              <span className="text-[9px] font-mono tracking-wider text-[#E8DCC4] bg-black/70 backdrop-blur-xs px-2 py-0.5 rounded-xs border border-[#C9AA72]/40">
-                                {tiles.women.symbol}
-                              </span>
-                            </div>
-
-                            {/* Bottom Identity & Call to Action */}
-                            <div className="relative z-10 p-5 sm:p-6 w-full">
-                              <span className="text-[10px] sm:text-[11px] font-sans uppercase tracking-[0.2em] text-[#C9AA72] font-semibold block mb-1 truncate">
-                                {tiles.women.tagline}
-                              </span>
-                              <h2 className="font-serif text-3xl sm:text-4xl text-white font-medium leading-tight drop-shadow-sm group-hover:text-[#F5EFE6] transition-colors">
-                                WOMEN
-                              </h2>
-                              <p className="font-sans text-xs text-stone-300 mt-2 line-clamp-2 leading-relaxed opacity-90">
-                                {tiles.women.description}
-                              </p>
-
-                              <div className="mt-4 pt-3 border-t border-white/20 flex items-center justify-between text-xs text-stone-200 font-sans">
-                                <span className="text-stone-200 group-hover:text-white font-medium uppercase tracking-wider text-[11px]">
-                                  {tiles.women.buttonText}
-                                </span>
-                                <span className="opacity-80 group-hover:opacity-100 group-hover:translate-x-1.5 transition-all text-[#C9AA72] font-bold text-sm">
-                                  →
-                                </span>
-                              </div>
-                            </div>
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })()}
-                </div>
-              ) : (
-                /* SCREEN 3: Selected Gender's Collection Page (e.g. Accessories → Jewelry → Men) */
-                <div className="mt-4 max-w-5xl mx-auto text-left">
-                  {/* Breadcrumbs & Back Navigation */}
-                  <div className="flex flex-wrap items-center justify-between gap-3 mb-5 pb-3 border-b border-[#211C1D]/10">
-                    <nav className="flex items-center gap-2 text-xs font-sans text-stone-600">
-                      <button
-                        onClick={() => navigate('home')}
-                        className="hover:text-[#B91C1C] transition-colors cursor-pointer"
-                      >
-                        Home
-                      </button>
-                      <span>/</span>
-                      <button
-                        onClick={handleClearAccessoryCategory}
-                        className="hover:text-[#B91C1C] transition-colors cursor-pointer font-medium"
-                      >
-                        Other Accessories
-                      </button>
-                      <span>/</span>
-                      <button
-                        onClick={() => handleSelectAccessoryGender(null)}
-                        className="hover:text-[#B91C1C] transition-colors cursor-pointer font-medium"
-                      >
-                        {accessoryCategoryFilter}
-                      </button>
-                      <span>/</span>
-                      <span className="text-[#B91C1C] font-semibold capitalize">
-                        {accessoryGenderFilter}
-                      </span>
-                    </nav>
-
-                    <button
-                      onClick={() => handleSelectAccessoryGender(null)}
-                      className="inline-flex items-center gap-1.5 text-xs text-[#B91C1C] hover:text-[#7F1D1D] font-medium tracking-wide uppercase cursor-pointer"
-                    >
-                      <ChevronLeft className="w-4 h-4" />
-                      <span>Back to {accessoryCategoryFilter} (Men / Women)</span>
-                    </button>
-                  </div>
-
-                  {/* Sophisticated Category Banner Card */}
-                  {(() => {
-                    const tiles = getAccessoryGenderTiles(accessoryCategoryFilter);
-                    const selectedTile = accessoryGenderFilter === 'men' ? tiles.men : tiles.women;
-                    const otherGender = accessoryGenderFilter === 'men' ? 'women' : 'men';
-                    const catIdx = activeAccessoryItems.findIndex(
-                      (c) => c.name.toLowerCase() === accessoryCategoryFilter.toLowerCase()
-                    );
-
-                    return (
-                      <div className="relative overflow-hidden rounded-xs border border-[#C9AA72]/40 shadow-xl bg-[#171213] mb-6">
-                        {selectedTile.image && (
-                          <img
-                            src={selectedTile.image}
-                            alt={selectedTile.fullTitle}
-                            className="absolute inset-0 w-full h-full object-cover object-center opacity-35 filter brightness-90"
-                          />
-                        )}
-                        <div className="absolute inset-0 bg-gradient-to-r from-black/95 via-black/80 to-black/50 pointer-events-none" />
-                        <div className="absolute top-0 left-0 right-0 h-[1px] bg-gradient-to-r from-transparent via-[#C9AA72]/60 to-transparent" />
-                        <div className="absolute bottom-0 left-0 right-0 h-[1px] bg-gradient-to-r from-transparent via-[#B91C1C]/40 to-transparent" />
-
-                        <div className="relative z-10 p-6 sm:p-10 lg:p-12 max-w-3xl">
-                          {/* Overline badge */}
-                          <div className="flex items-center gap-2 mb-3">
-                            <span className="text-[10px] font-mono tracking-widest text-[#E8DCC4] bg-black/60 backdrop-blur-xs px-2 py-0.5 rounded-xs border border-[#C9AA72]/40 uppercase">
-                              {accessoryGenderFilter} · 0{catIdx >= 0 ? (catIdx + 1 < 10 ? '0' + (catIdx + 1) : catIdx + 1) : '01'} / 10
-                            </span>
-                            <span className="w-6 h-[1px] bg-[#C9AA72]" />
-                            <span className="text-[10px] sm:text-xs uppercase tracking-[0.25em] text-[#C9AA72] font-semibold">
-                              {selectedTile.tagline}
-                            </span>
-                          </div>
-
-                          {/* Category Name */}
-                          <h1 className="font-serif text-3xl sm:text-5xl lg:text-6xl text-white font-medium tracking-wide drop-shadow-sm leading-tight uppercase">
-                            {selectedTile.fullTitle}
-                          </h1>
-
-                          {/* Category Description */}
-                          <p className="font-sans text-xs sm:text-sm text-stone-300 max-w-xl leading-relaxed mt-3">
-                            {selectedTile.description}
-                          </p>
-
-                          {/* Switch to Other Gender Quick Link */}
-                          <div className="mt-5 flex flex-wrap items-center gap-3">
-                            <button
-                              type="button"
-                              onClick={() => handleSelectAccessoryGender(otherGender)}
-                              className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-xs bg-white/10 hover:bg-white/20 text-[#E8DCC4] hover:text-white border border-white/20 text-xs font-sans uppercase tracking-wider font-semibold transition-colors cursor-pointer"
-                            >
-                              <span>Switch to {otherGender === 'men' ? 'Men’s' : 'Women’s'} {accessoryCategoryFilter}</span>
-                              <span>⇄</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleSelectAccessoryGender(null)}
-                              className="text-xs text-stone-400 hover:text-white font-sans underline cursor-pointer"
-                            >
-                              View Men & Women Cards
-                            </button>
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })()}
-
-                  {/* Quick 10-Category Switcher Horizontal Pill Bar */}
-                  <div className="pt-2 pb-1">
-                    <div className="flex items-center gap-2 overflow-x-auto pb-2 scrollbar-none">
-                      <span className="text-[11px] uppercase tracking-wider text-stone-500 font-semibold whitespace-nowrap mr-1 hidden sm:inline">
-                        Accessories Edits:
-                      </span>
                       <button
                         type="button"
                         onClick={handleClearAccessoryCategory}
-                        className="px-3.5 py-1.5 rounded-full text-xs font-medium whitespace-nowrap bg-white border border-stone-200 text-stone-700 hover:border-[#B91C1C] hover:text-[#B91C1C] transition-all cursor-pointer"
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs text-[#B91C1C] hover:text-white hover:bg-[#B91C1C] border border-[#B91C1C]/40 font-medium tracking-wide uppercase transition-all cursor-pointer shadow-2xs"
                       >
-                        <span>All Accessories</span>
+                        <ChevronLeft className="w-3.5 h-3.5" />
+                        <span>Back to Other Accessories</span>
                       </button>
-                      {activeAccessoryItems.map((cat, idx) => {
-                        const isActive = accessoryCategoryFilter.toLowerCase() === cat.name.toLowerCase();
-                        return (
-                          <button
-                            key={cat.id}
-                            type="button"
-                            onClick={() => handleSelectAccessoryCategory(cat.name)}
-                            className={`px-3.5 py-1.5 rounded-full text-xs font-medium whitespace-nowrap transition-all flex items-center gap-1.5 cursor-pointer ${
-                              isActive
-                                ? 'bg-[#B91C1C] text-white shadow-xs ring-2 ring-[#C9AA72]/50 font-semibold'
-                                : 'bg-white border border-stone-200 text-stone-700 hover:border-[#B91C1C] hover:text-[#B91C1C]'
-                            }`}
-                          >
-                            <span className="text-[10px] opacity-75 font-mono">
-                              {idx + 1 < 10 ? `0${idx + 1}` : idx + 1}
-                            </span>
-                            <span>{cat.name}</span>
-                          </button>
-                        );
-                      })}
                     </div>
+
+                    {/* Category Hero Banner */}
+                    <div className="relative overflow-hidden rounded-2xl border border-[#C9AA72]/40 shadow-lg bg-[#171213]">
+                      {activeImg && (
+                        <img
+                          src={activeImg}
+                          alt={accessoryCategoryFilter}
+                          className="absolute inset-0 w-full h-full object-cover object-center opacity-30 filter brightness-90"
+                        />
+                      )}
+                      <div className="absolute inset-0 bg-gradient-to-r from-black/95 via-black/80 to-black/50 pointer-events-none" />
+                      <div className="absolute top-0 left-0 right-0 h-[1px] bg-gradient-to-r from-transparent via-[#C9AA72]/60 to-transparent" />
+                      <div className="absolute bottom-0 left-0 right-0 h-[1px] bg-gradient-to-r from-transparent via-[#B91C1C]/40 to-transparent" />
+
+                      <div className="relative z-10 p-5 sm:p-8 lg:p-10 max-w-3xl">
+                        <div className="flex items-center gap-2.5 mb-2.5">
+                          {catMeta?.symbol && (
+                            <span className="text-[10px] font-mono tracking-wider text-[#E8DCC4] bg-black/60 backdrop-blur-xs px-2 py-0.5 rounded-xs border border-[#C9AA72]/40">
+                              {catMeta.symbol}
+                            </span>
+                          )}
+                          <span className="text-[10px] sm:text-xs uppercase tracking-[0.25em] text-[#C9AA72] font-semibold">
+                            {catMeta?.tagline || 'ROSHI’S LUXURY ACCESSORIES'}
+                          </span>
+                        </div>
+
+                        <h1 className="font-serif text-2xl sm:text-4xl lg:text-5xl text-white font-medium tracking-wide drop-shadow-sm leading-tight uppercase">
+                          {accessoryCategoryFilter}
+                        </h1>
+
+                        {catMeta?.defaultDescription && (
+                          <p className="font-sans text-xs sm:text-sm text-stone-300 max-w-xl leading-relaxed mt-2.5">
+                            {catMeta.defaultDescription}
+                          </p>
+                        )}
+
+                        <div className="flex flex-wrap items-center gap-4 mt-3.5 pt-3 border-t border-white/10 text-xs text-stone-300 font-mono">
+                          <span className="flex items-center gap-1.5 text-[#E6C987]">
+                            <ImageIcon className="w-3.5 h-3.5" />
+                            <span>
+                              {sortedProducts.length}{' '}
+                              {sortedProducts.length === 1 ? 'Product' : 'Products'}
+                            </span>
+                          </span>
+                          <span className="flex items-center gap-1.5 text-stone-300">
+                            <span>
+                              {totalMediaImagesCount}{' '}
+                              {totalMediaImagesCount === 1 ? 'Photo' : 'Photos'}
+                            </span>
+                          </span>
+                          {totalMediaVideosCount > 0 && (
+                            <span className="flex items-center gap-1.5 text-stone-300">
+                              <Film className="w-3.5 h-3.5 text-[#C9AA72]" />
+                              <span>
+                                {totalMediaVideosCount}{' '}
+                                {totalMediaVideosCount === 1 ? 'Video' : 'Videos'}
+                              </span>
+                            </span>
+                          )}
+                          {accessoryGenderFilter && (
+                            <button
+                              type="button"
+                              onClick={() => handleSelectAccessoryGender(null)}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/10 hover:bg-white/20 text-[#E8DCC4] border border-white/20 text-[11px] font-sans cursor-pointer"
+                            >
+                              <span className="capitalize">Showing {accessoryGenderFilter}&rsquo;s</span>
+                              <span className="underline">Show All</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Direct E-Commerce Product Grid (2-col Mobile, 4-col Laptop/Desktop) */}
+                    <HairCareDirectMediaGallery
+                      subcategoryName={accessoryCategoryFilter}
+                      photos={galleryPhotos}
+                      videos={galleryVideos}
+                      products={sortedProducts}
+                      sortBy={filters.sortBy}
+                      onSortChange={(nextSort) =>
+                        setFilters((prev) => ({ ...prev, sortBy: nextSort }))
+                      }
+                      sortAriaLabel={`Sort ${accessoryCategoryFilter} products`}
+                      gridTestId="accessories-direct-product-grid"
+                      directCardAction={false}
+                    />
                   </div>
-                </div>
-              )
+                );
+              })()
             ) : (
               /* SCREEN 1: Accessories Official 10 Categories Section (Hub View matching Men's page) */
               <div className="mt-8 max-w-6xl mx-auto">
@@ -2545,7 +2496,7 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
                     Explore by Category
                   </h2>
                   <p className="text-xs text-stone-600 max-w-lg mx-auto mt-1 font-sans">
-                    Select any accessory category below to view its Men & Women collections.
+                    Select any accessory category below to shop all products directly.
                   </p>
                 </div>
 
@@ -2600,7 +2551,7 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
 
                           <div className="mt-2 pt-2 border-t border-white/15 flex items-center justify-between text-[10px] sm:text-xs text-stone-300 font-sans">
                             <span className="text-stone-300 group-hover:text-white font-medium">
-                              View Men & Women
+                              Explore {cat.name}
                             </span>
                             <span className="opacity-70 group-hover:opacity-100 group-hover:translate-x-1 transition-all">
                               →
@@ -2646,18 +2597,18 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
         </div>
       </div>
 
-      {/* Main Filter & Grid Container - Hidden on top-level landing hubs until a subcategory is selected (Hair Care renders its purchasable product grid inside its dedicated subcategory layout above) */}
+      {/* Main Filter & Grid Container - Hidden on top-level landing hubs until a subcategory is selected (Hair Care & Other Accessories render their purchasable product grids directly inside their dedicated subcategory layouts above) */}
       {!(activeCategory === 'men' && !menCategoryFilter) &&
         !(activeCategory === 'western-wear' && !westernCategoryFilter) &&
         !(activeCategory === 'kids' && !kidsCategoryFilter) &&
         activeCategory !== 'herbal-oil' &&
-        !(activeCategory === 'accessories' && !accessoryCategoryFilter) && (
+        activeCategory !== 'accessories' && (
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-8">
           {/* Top Control Bar: Active filters, result count & Sorting */}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-6 border-b border-[#211C1D]/10 gap-4">
             <div className="flex flex-wrap items-center gap-2.5">
               {/* Mobile Filter Toggle (only for categories with a sidebar) */}
-              {activeCategory !== 'women' && activeCategory !== 'men' && activeCategory !== 'kids' && activeCategory !== 'accessories' && activeCategory !== 'western-wear' && (
+              {activeCategory !== 'women' && activeCategory !== 'men' && activeCategory !== 'kids' && activeCategory !== 'western-wear' && (
                 <button
                   onClick={() => setMobileFilterOpen(true)}
                   className="lg:hidden flex items-center gap-2 py-2 px-3 bg-white border border-[#211C1D]/20 text-xs uppercase tracking-wider font-medium text-[#211C1D]"
@@ -2681,19 +2632,12 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
                 {activeCategory === 'kids' && kidsCategoryFilter && (
                   <> in <strong className="text-[#B91C1C]">{kidsCategoryFilter}</strong></>
                 )}
-                {activeCategory === 'accessories' && (
-                  accessoryCategoryFilter ? (
-                    <> in <strong className="text-[#B91C1C]">{accessoryCategoryFilter}</strong>{accessoryGenderFilter ? <> · <strong className="text-[#B91C1C] capitalize">{accessoryGenderFilter}</strong></> : null}</>
-                  ) : (
-                    <> in <strong className="text-[#B91C1C]">Other Accessories</strong>{accessoryGenderFilter ? <> · <strong className="text-[#B91C1C] capitalize">{accessoryGenderFilter}</strong></> : null}</>
-                  )
-                )}
               </span>
 
               {/* Active Women's Category Badge */}
               {womenCategoryFilter && (
                 <span className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-[#211C1D]/10 border border-[#211C1D]/20 text-[#211C1D] text-xs font-medium rounded-full">
-                  <span>Category: {WOMEN_CATEGORIES.find((c) => c.id === womenCategoryFilter)?.name}</span>
+                  <span>Category: {effectiveWomenCategories.find((c) => c.id === womenCategoryFilter)?.name || womenCategoryFilter}</span>
                   {bottomSubcategoryFilter && (
                     <>
                       <span className="text-stone-400">/</span>
@@ -2777,20 +2721,6 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
                     onClick={handleClearAccessoryCategory}
                     className="hover:text-[#B91C1C] p-0.5 rounded-full hover:bg-stone-200 transition-colors cursor-pointer"
                     aria-label="Remove category filter"
-                  >
-                    <X className="w-3 h-3" />
-                  </button>
-                </span>
-              )}
-
-              {/* Active Accessories Gender Sub-Category Badge */}
-              {activeCategory === 'accessories' && accessoryGenderFilter && (
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-[#B91C1C]/10 border border-[#B91C1C]/30 text-[#B91C1C] text-xs font-medium rounded-full">
-                  <span className="capitalize">Sub-Category: {accessoryGenderFilter}</span>
-                  <button
-                    onClick={() => handleSelectAccessoryGender(null)}
-                    className="hover:text-[#7F1D1D] p-0.5 rounded-full hover:bg-[#B91C1C]/20 transition-colors cursor-pointer"
-                    aria-label="Remove gender filter"
                   >
                     <X className="w-3 h-3" />
                   </button>
@@ -3010,48 +2940,6 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
                       </button>
                     </div>
                   </div>
-                ) : activeCategory === 'accessories' && accessoryCategoryFilter ? (
-                  <div className="py-16 sm:py-24 px-4 text-center max-w-lg mx-auto bg-[#F5EFE6]/40 border border-[#C9AA72]/30 p-8 sm:p-12 my-4 shadow-xs">
-                    <div className="w-14 h-14 sm:w-16 sm:h-16 mx-auto mb-5 rounded-full border border-[#C9AA72] flex items-center justify-center bg-white shadow-2xs">
-                      <Sparkles className="w-6 h-6 sm:w-7 sm:h-7 text-[#B91C1C]" />
-                    </div>
-                    <span className="text-[11px] font-sans font-semibold tracking-[0.25em] text-[#B91C1C] uppercase block mb-2">
-                      {accessoryCategoryFilter} {accessoryGenderFilter ? `· ${accessoryGenderFilter.toUpperCase()}` : ''}
-                    </span>
-                    <h2 className="font-serif text-2xl sm:text-4xl text-[#211C1D] font-medium mb-3">
-                      Coming Soon
-                    </h2>
-                    <p className="font-serif italic text-sm sm:text-base text-stone-600 mb-6 leading-relaxed">
-                      New luxury styles for {accessoryGenderFilter === 'men' ? "Men" : accessoryGenderFilter === 'women' ? "Women" : "this collection"} are arriving soon. Stay connected with ROSHI’S.
-                    </p>
-                    <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          showToast('Thank you! You are on the priority list for new arrivals in ' + accessoryCategoryFilter + '.', 'success')
-                        }
-                        className="w-full sm:w-auto px-6 py-3 bg-[#B91C1C] text-white text-xs uppercase tracking-widest font-semibold hover:bg-[#7F1D1D] transition-colors shadow-xs cursor-pointer"
-                      >
-                        Stay Tuned
-                      </button>
-                      {accessoryGenderFilter && (
-                        <button
-                          type="button"
-                          onClick={() => handleSelectAccessoryGender(null)}
-                          className="w-full sm:w-auto px-6 py-3 bg-white border border-[#211C1D]/20 text-[#211C1D] text-xs uppercase tracking-widest font-semibold hover:border-black transition-colors cursor-pointer"
-                        >
-                          View Men & Women Cards
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={handleClearAccessoryCategory}
-                        className="w-full sm:w-auto px-6 py-3 bg-white border border-[#211C1D]/20 text-[#211C1D] text-xs uppercase tracking-widest font-semibold hover:border-black transition-colors cursor-pointer"
-                      >
-                        All Accessories Categories
-                      </button>
-                    </div>
-                  </div>
                 ) : activeCategory === 'women' && (womenCategoryFilter === 'inner-wear' || womenCategoryFilter === 'innerwear') ? (
                   <div className="py-16 sm:py-24 px-4 text-center max-w-lg mx-auto bg-[#F5EFE6]/40 border border-[#C9AA72]/30 p-8 sm:p-12 my-4 shadow-xs">
                     <div className="w-14 h-14 sm:w-16 sm:h-16 mx-auto mb-5 rounded-full border border-[#C9AA72] flex items-center justify-center bg-white shadow-2xs">
@@ -3091,7 +2979,7 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
                       <Sparkles className="w-6 h-6 sm:w-7 sm:h-7 text-[#B91C1C]" />
                     </div>
                     <span className="text-[11px] font-sans font-semibold tracking-[0.25em] text-[#B91C1C] uppercase block mb-2">
-                      {WOMEN_CATEGORIES.find((c) => c.id === womenCategoryFilter)?.name || womenCategoryFilter}
+                      {effectiveWomenCategories.find((c) => c.id === womenCategoryFilter)?.name || womenCategoryFilter}
                     </span>
                     <h2 className="font-serif text-2xl sm:text-4xl text-[#211C1D] font-medium mb-3">
                       Coming Soon
@@ -3138,13 +3026,67 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
                     </button>
                   </div>
                 )
-              ) : (
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-6 sm:gap-8">
-                  {sortedProducts.map((product) => (
-                    <ProductCard key={product.id} product={product} />
-                  ))}
-                </div>
-              )}
+              ) : (() => {
+                const matchedStoreCat = currentSubcategory
+                  ? categories.find(
+                      (c) =>
+                        (!activeCategory || c.department === activeCategory) &&
+                        (c.name.toLowerCase() === currentSubcategory.toLowerCase() ||
+                          c.id.toLowerCase() === currentSubcategory.toLowerCase())
+                    )
+                  : undefined;
+                const subExtraImages = Array.from(
+                  new Set(
+                    [...(matchedStoreCat?.images || [])].filter(
+                      (u) => typeof u === 'string' && u.trim() !== ''
+                    )
+                  )
+                );
+                const existingProdImgs = new Set(
+                  sortedProducts.flatMap((p) => p.images || []).map((u) => (u || '').trim())
+                );
+                const unattachedImgs = subExtraImages.filter(
+                  (u) => !existingProdImgs.has(u.trim())
+                );
+                const displayedProducts = sortedProducts.map((p, idx) =>
+                  idx === 0 && unattachedImgs.length > 0
+                    ? { ...p, images: [...unattachedImgs, ...(p.images || [])] }
+                    : p
+                );
+                const subExtraVideos = Array.from(
+                  new Set(
+                    [...(matchedStoreCat?.videos || [])].filter(
+                      (u) => typeof u === 'string' && u.trim() !== ''
+                    )
+                  )
+                );
+                const activeSubLabel =
+                  (activeCategory === 'women' && womenCategoryFilter
+                    ? effectiveWomenCategories.find((c) => c.id === womenCategoryFilter)?.name || womenCategoryFilter
+                    : currentSubcategory) || 'Collection';
+
+                return (
+                  <>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-5 sm:gap-7">
+                      {displayedProducts.map((product) => (
+                        <ProductCard
+                          key={product.id}
+                          product={product}
+                          displayMode="subcategory"
+                        />
+                      ))}
+                    </div>
+                    <SubcategoryVideosSection
+                      title={`${activeSubLabel} Videos`}
+                      subtitle="Watch product showcase videos directly on this page."
+                      products={displayedProducts}
+                      extraVideos={subExtraVideos}
+                      onSelectProduct={(id) => navigate('product-detail', id)}
+                      variant="editorial"
+                    />
+                  </>
+                );
+              })()}
             </main>
           </div>
         ) : (
@@ -3419,11 +3361,24 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
                   </button>
                 </div>
               ) : (
-                <div className="grid grid-cols-2 md:grid-cols-3 gap-6 sm:gap-8">
-                  {sortedProducts.map((product) => (
-                    <ProductCard key={product.id} product={product} />
-                  ))}
-                </div>
+                <>
+                  <div className="grid grid-cols-2 md:grid-cols-3 gap-5 sm:gap-7">
+                    {sortedProducts.map((product) => (
+                      <ProductCard
+                        key={product.id}
+                        product={product}
+                        displayMode="subcategory"
+                      />
+                    ))}
+                  </div>
+                  <SubcategoryVideosSection
+                    title={`${currentSubcategory || currentHeadline.title} Videos`}
+                    subtitle="Watch product showcase videos directly on this page."
+                    products={sortedProducts}
+                    onSelectProduct={(id) => navigate('product-detail', id)}
+                    variant="editorial"
+                  />
+                </>
               )}
             </main>
           </div>
@@ -3557,55 +3512,6 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
               >
                 Apply
               </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Hair Care Media Gallery Lightbox Modal */}
-      {hairCareLightboxMedia && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-xs animate-in fade-in"
-          onClick={() => setHairCareLightboxMedia(null)}
-        >
-          <div
-            className="relative max-w-4xl w-full max-h-[90vh] bg-[#171213] border border-[#C9AA72]/50 rounded-2xl overflow-hidden shadow-2xl flex flex-col"
-            onClick={(e) => e.stopPropagation()}
-          >
-            {/* Modal Header */}
-            <div className="flex items-center justify-between px-5 py-3 border-b border-white/10 bg-black/60">
-              <span className="text-xs uppercase tracking-widest text-[#C9AA72] font-semibold">
-                {hairCareLightboxMedia.title}
-              </span>
-              <button
-                type="button"
-                onClick={() => setHairCareLightboxMedia(null)}
-                className="p-1 rounded-full text-stone-300 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
-                aria-label="Close media preview"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            {/* Modal Content */}
-            <div className="flex-1 overflow-auto flex items-center justify-center p-4 bg-black/40">
-              {hairCareLightboxMedia.type === 'video' ? (
-                <video
-                  src={hairCareLightboxMedia.url}
-                  controls
-                  autoPlay
-                  playsInline
-                  className="max-h-[75vh] w-auto max-w-full rounded-lg"
-                />
-              ) : (
-                <img
-                  src={hairCareLightboxMedia.url}
-                  alt={hairCareLightboxMedia.title}
-                  className="max-h-[75vh] w-auto max-w-full object-contain rounded-lg"
-                />
-              )}
             </div>
           </div>
         </div>

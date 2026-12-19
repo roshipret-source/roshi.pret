@@ -238,14 +238,16 @@ export const QuickViewModal: React.FC = () => {
                 <span className="font-medium text-[#211C1D]">
                   Size: <strong className="text-[#B91C1C]">{selectedSize}</strong>
                 </span>
-                <button
-                  type="button"
-                  onClick={() => openSizeGuide(product.category)}
-                  className="flex items-center gap-1 text-[#B91C1C] hover:underline font-medium cursor-pointer"
-                >
-                  <Ruler className="w-3 h-3" />
-                  <span>Size Guide</span>
-                </button>
+                {isApparelProduct && (
+                  <button
+                    type="button"
+                    onClick={() => openSizeGuide(product.category)}
+                    className="flex items-center gap-1 text-[#B91C1C] hover:underline font-medium cursor-pointer"
+                  >
+                    <Ruler className="w-3 h-3" />
+                    <span>Size Guide</span>
+                  </button>
+                )}
               </div>
 
               <div className="flex flex-wrap gap-1.5">
@@ -367,7 +369,11 @@ export const QuickViewModal: React.FC = () => {
                 onClick={handleGoToProduct}
                 className="w-full text-center text-xs tracking-wider text-stone-600 hover:text-[#B91C1C] flex items-center justify-center gap-1 py-1.5 font-medium cursor-pointer"
               >
-                <span>View complete product details & fabric specifications</span>
+                <span>
+                  {product.category === 'herbal-oil'
+                    ? 'View complete product details'
+                    : 'View complete product details & fabric specifications'}
+                </span>
                 <ArrowRight className="w-3.5 h-3.5" />
               </button>
             </div>

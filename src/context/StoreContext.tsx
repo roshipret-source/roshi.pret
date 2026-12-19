@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useRef, ReactNode } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef, useCallback, ReactNode } from 'react';
 import {
   Product,
   CartItem,
@@ -1026,12 +1026,16 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
           }
         }
 
-        // Hydration complete: auto-saving is now safe
-        isServerHydratedRef.current = true;
+        // Defer enabling auto-saves until React finishes flushing hydrated state effects
+        setTimeout(() => {
+          isServerHydratedRef.current = true;
+        }, 1500);
       })
       .catch((err) => {
         console.warn('Authoritative server hydration error:', err);
-        isServerHydratedRef.current = true;
+        setTimeout(() => {
+          isServerHydratedRef.current = true;
+        }, 1500);
       });
   }, []);
 
@@ -1749,9 +1753,10 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     }
   });
 
-  const addToRecentlyViewed = (productId: string) => {
+  const addToRecentlyViewed = useCallback((productId: string) => {
     if (!productId) return;
     setRecentlyViewedIds((prev) => {
+      if (prev[0] === productId) return prev;
       const filtered = prev.filter((id) => id !== productId);
       const updated = [productId, ...filtered].slice(0, 10);
       try {
@@ -1759,14 +1764,14 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       } catch {}
       return updated;
     });
-  };
+  }, []);
 
-  const clearRecentlyViewed = () => {
+  const clearRecentlyViewed = useCallback(() => {
     setRecentlyViewedIds([]);
     try {
       sessionStorage.removeItem('roshis_recently_viewed_v1');
     } catch {}
-  };
+  }, []);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [filters, setFilters] = useState<FilterState>(() => ({

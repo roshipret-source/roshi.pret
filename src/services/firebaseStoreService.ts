@@ -3,13 +3,15 @@ import {
   getFirestore,
   doc,
   getDoc,
+  getDocFromServer,
   setDoc,
   collection,
   getDocs,
   query,
   where,
+  limit,
+  setLogLevel,
   Firestore,
-  writeBatch,
 } from 'firebase/firestore';
 import {
   getStorage,
@@ -34,6 +36,56 @@ export interface FirebaseAppConfig {
 let firebaseApp: FirebaseApp | null = null;
 let firestoreDb: Firestore | null = null;
 let firebaseStorage: FirebaseStorage | null = null;
+
+// Quota protection & TTL caching to respect Firestore free-tier read/write limits
+const FIRESTORE_QUOTA_COOLDOWN_MS = 15 * 60 * 1000; // 15 minutes
+const CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
+const MEDIA_MISS_TTL_MS = 10 * 60 * 1000; // 10 minutes
+
+let firestoreQuotaCooldownUntil = 0;
+let lastQuotaWarningAt = 0;
+
+let cachedStoreState: { data: Record<string, any> | null; expiresAt: number } | null = null;
+let inflightStoreStatePromise: Promise<Record<string, any> | null> | null = null;
+
+let cachedProductsCatalog: { data: any[] | null; expiresAt: number } | null = null;
+let inflightProductsPromise: Promise<any[] | null> | null = null;
+
+const mediaLookupMissCache = new Map<string, number>();
+
+export function isFirestoreQuotaError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') {
+    const str = String(err || '').toLowerCase();
+    return str.includes('quota limit exceeded') || str.includes('quota exceeded') || str.includes('resource-exhausted');
+  }
+  const anyErr = err as { code?: string; message?: string };
+  const code = String(anyErr.code || '').toLowerCase();
+  const msg = String(anyErr.message || err || '').toLowerCase();
+  return (
+    code === 'resource-exhausted' ||
+    msg.includes('quota limit exceeded') ||
+    msg.includes('quota exceeded') ||
+    msg.includes('free daily read units') ||
+    msg.includes('free daily write units')
+  );
+}
+
+export function isFirestoreQuotaActive(): boolean {
+  return Date.now() < firestoreQuotaCooldownUntil;
+}
+
+export function markFirestoreQuotaExceeded(err: unknown, context: string): boolean {
+  if (!isFirestoreQuotaError(err)) return false;
+  const now = Date.now();
+  firestoreQuotaCooldownUntil = now + FIRESTORE_QUOTA_COOLDOWN_MS;
+  if (now - lastQuotaWarningAt > 60_000) {
+    lastQuotaWarningAt = now;
+    console.warn(
+      `Firestore daily free-tier quota exceeded during ${context}; pausing Firestore requests for 15 minutes and serving from local storage/disk fallback.`
+    );
+  }
+  return true;
+}
 
 // Default configuration loaded from provisioned firebase-applet-config.json
 export const DEFAULT_FIREBASE_CONFIG: FirebaseAppConfig = {
@@ -71,6 +123,12 @@ export function getFirestoreDb(): Firestore {
 
   const app = getFirebaseApp();
   const dbId = DEFAULT_FIREBASE_CONFIG.firestoreDatabaseId;
+  // In Node.js (server.ts), the client SDK opens a gRPC Listen stream even for one-time reads,
+  // logging a benign WARN when Firestore closes the idle stream after timeout. Restricting internal
+  // SDK logs to 'error' on the server silences that idle-stream notice while keeping real errors intact.
+  if (typeof window === 'undefined') {
+    setLogLevel('error');
+  }
   firestoreDb = dbId ? getFirestore(app, dbId) : getFirestore(app);
   return firestoreDb;
 }
@@ -206,20 +264,24 @@ export async function deleteMediaFromFirebaseStorage(urlOrPath: string): Promise
 }
 
 /**
- * Verifies connectivity to Firestore on app startup
+ * Verifies connectivity to Firestore on app startup using a lightweight non-mutating server read
  */
 export async function verifyFirestoreConnection(): Promise<boolean> {
+  if (isFirestoreQuotaActive()) return false;
   try {
     const db = getFirestoreDb();
-    const testDocRef = doc(db, 'system', 'test_connection');
-    await setDoc(testDocRef, {
-      status: 'online',
-      checkedAt: new Date().toISOString(),
-      platform: typeof window !== 'undefined' ? 'browser' : 'server',
-    }, { merge: true });
+    await getDocFromServer(doc(db, 'system', 'test_connection'));
     return true;
   } catch (err: any) {
-    console.warn('Firestore connection check warning:', err?.message || err);
+    if (markFirestoreQuotaExceeded(err, 'startup connection check')) {
+      return false;
+    }
+    const msg = String(err?.message || err || '');
+    if (msg.includes('client is offline')) {
+      console.warn('Firestore connection check warning: client is offline.');
+      return false;
+    }
+    // Missing document or permission check still indicates network reachability if not offline
     return false;
   }
 }
@@ -265,6 +327,7 @@ export async function saveStoreStateToFirestore(
   replaceDocument = false
 ): Promise<boolean> {
   if (!stateUpdates || typeof stateUpdates !== 'object') return false;
+  if (isFirestoreQuotaActive()) return false;
 
   try {
     const db = getFirestoreDb();
@@ -276,33 +339,57 @@ export async function saveStoreStateToFirestore(
 
     if (replaceDocument) {
       await setDoc(storeStateDocRef, cleaned);
+      cachedStoreState = { data: cleaned, expiresAt: Date.now() + CACHE_TTL_MS };
     } else {
       await setDoc(storeStateDocRef, cleaned, { merge: true });
+      cachedStoreState = {
+        data: { ...(cachedStoreState?.data || {}), ...cleaned },
+        expiresAt: Date.now() + CACHE_TTL_MS,
+      };
     }
     return true;
   } catch (err) {
-    console.error('Failed to save store state to Firestore:', err);
+    if (!markFirestoreQuotaExceeded(err, 'saveStoreState')) {
+      console.warn('Failed to save store state to Firestore:', err);
+    }
     return false;
   }
 }
 
 /**
- * Retrieves the global persistent store state from Cloud Firestore
+ * Retrieves the global persistent store state from Cloud Firestore (with TTL cache & deduplication)
  */
 export async function getStoreStateFromFirestore(): Promise<Record<string, any> | null> {
-  try {
-    const db = getFirestoreDb();
-    const storeStateDocRef = doc(db, 'store_state', 'main');
-    const snapshot = await getDoc(storeStateDocRef);
-
-    if (snapshot.exists()) {
-      return snapshot.data();
-    }
-    return null;
-  } catch (err) {
-    console.warn('Failed to retrieve store state from Firestore:', err);
-    return null;
+  const now = Date.now();
+  if (cachedStoreState && now < cachedStoreState.expiresAt) {
+    return cachedStoreState.data;
   }
+  if (isFirestoreQuotaActive()) {
+    return cachedStoreState?.data || null;
+  }
+  if (inflightStoreStatePromise) {
+    return inflightStoreStatePromise;
+  }
+
+  inflightStoreStatePromise = (async () => {
+    try {
+      const db = getFirestoreDb();
+      const storeStateDocRef = doc(db, 'store_state', 'main');
+      const snapshot = await getDoc(storeStateDocRef);
+      const data = snapshot.exists() ? snapshot.data() : null;
+      cachedStoreState = { data, expiresAt: Date.now() + CACHE_TTL_MS };
+      return data;
+    } catch (err) {
+      if (!markFirestoreQuotaExceeded(err, 'getStoreState')) {
+        console.warn('Failed to retrieve store state from Firestore:', err);
+      }
+      return cachedStoreState?.data || null;
+    } finally {
+      inflightStoreStatePromise = null;
+    }
+  })();
+
+  return inflightStoreStatePromise;
 }
 
 // -------------------------------------------------------------
@@ -311,6 +398,7 @@ export async function getStoreStateFromFirestore(): Promise<Record<string, any> 
 
 export async function saveProductsToFirestore(products: any[]): Promise<boolean> {
   if (!Array.isArray(products)) return false;
+  if (isFirestoreQuotaActive()) return false;
 
   try {
     const db = getFirestoreDb();
@@ -321,30 +409,54 @@ export async function saveProductsToFirestore(products: any[]): Promise<boolean>
       count: cleanedProducts.length,
       updatedAt: new Date().toISOString(),
     });
+    cachedProductsCatalog = { data: cleanedProducts, expiresAt: Date.now() + CACHE_TTL_MS };
     return true;
   } catch (err) {
-    console.error('Failed to save products to Firestore:', err);
+    if (!markFirestoreQuotaExceeded(err, 'saveProducts')) {
+      console.warn('Failed to save products to Firestore:', err);
+    }
     return false;
   }
 }
 
 export async function getProductsFromFirestore(): Promise<any[] | null> {
-  try {
-    const db = getFirestoreDb();
-    const catalogDocRef = doc(db, 'store_state', 'products_catalog');
-    const snapshot = await getDoc(catalogDocRef);
-
-    if (snapshot.exists()) {
-      const data = snapshot.data();
-      if (Array.isArray(data.products) && data.products.length > 0) {
-        return data.products;
-      }
-    }
-    return null;
-  } catch (err) {
-    console.warn('Failed to load products from Firestore:', err);
-    return null;
+  const now = Date.now();
+  if (cachedProductsCatalog && now < cachedProductsCatalog.expiresAt) {
+    return cachedProductsCatalog.data;
   }
+  if (isFirestoreQuotaActive()) {
+    return cachedProductsCatalog?.data || null;
+  }
+  if (inflightProductsPromise) {
+    return inflightProductsPromise;
+  }
+
+  inflightProductsPromise = (async () => {
+    try {
+      const db = getFirestoreDb();
+      const catalogDocRef = doc(db, 'store_state', 'products_catalog');
+      const snapshot = await getDoc(catalogDocRef);
+
+      let loaded: any[] | null = null;
+      if (snapshot.exists()) {
+        const data = snapshot.data();
+        if (Array.isArray(data.products) && data.products.length > 0) {
+          loaded = data.products;
+        }
+      }
+      cachedProductsCatalog = { data: loaded, expiresAt: Date.now() + CACHE_TTL_MS };
+      return loaded;
+    } catch (err) {
+      if (!markFirestoreQuotaExceeded(err, 'getProducts')) {
+        console.warn('Failed to load products from Firestore:', err);
+      }
+      return cachedProductsCatalog?.data || null;
+    } finally {
+      inflightProductsPromise = null;
+    }
+  })();
+
+  return inflightProductsPromise;
 }
 
 // -------------------------------------------------------------
@@ -423,19 +535,27 @@ export async function saveMediaToFirestore(
     );
   }
   await Promise.all(chunkPromises);
+  mediaLookupMissCache.delete(mediaId);
+  mediaLookupMissCache.delete(storedFileName);
+  mediaLookupMissCache.delete(metadata.fileName);
 
   return metaRecord;
 }
 
 /**
  * Loads a media file from Firestore with robust multi-key resolution,
- * resolving by exact mediaId, cleaned ID, extension-stripped ID,
- * storedFileName, or original fileName, and reconstructing all chunks into Base64.
+ * negative lookup caching, bounded queries, and quota-cooldown protection.
  */
 export async function getMediaFromFirestore(
   mediaIdOrFileName: string
 ): Promise<{ metadata: StoredMediaMetadata; base64Data: string } | null> {
   if (!mediaIdOrFileName || typeof mediaIdOrFileName !== 'string') return null;
+  if (isFirestoreQuotaActive()) return null;
+
+  const missExpiresAt = mediaLookupMissCache.get(mediaIdOrFileName);
+  if (missExpiresAt && Date.now() < missExpiresAt) {
+    return null;
+  }
 
   try {
     const db = getFirestoreDb();
@@ -473,9 +593,9 @@ export async function getMediaFromFirestore(
       }
     }
 
-    // Strategy 4: Query by storedFileName
+    // Strategy 4: Bounded query by storedFileName
     if (!metadata) {
-      const q = query(collection(db, 'media_assets'), where('storedFileName', '==', mediaIdOrFileName));
+      const q = query(collection(db, 'media_assets'), where('storedFileName', '==', mediaIdOrFileName), limit(1));
       const snapQ = await getDocs(q);
       if (!snapQ.empty) {
         metadata = snapQ.docs[0].data() as StoredMediaMetadata;
@@ -483,9 +603,9 @@ export async function getMediaFromFirestore(
       }
     }
 
-    // Strategy 5: Query by original fileName
+    // Strategy 5: Bounded query by original fileName
     if (!metadata) {
-      const q2 = query(collection(db, 'media_assets'), where('fileName', '==', mediaIdOrFileName));
+      const q2 = query(collection(db, 'media_assets'), where('fileName', '==', mediaIdOrFileName), limit(1));
       const snapQ2 = await getDocs(q2);
       if (!snapQ2.empty) {
         metadata = snapQ2.docs[0].data() as StoredMediaMetadata;
@@ -493,7 +613,10 @@ export async function getMediaFromFirestore(
       }
     }
 
-    if (!metadata) return null;
+    if (!metadata) {
+      mediaLookupMissCache.set(mediaIdOrFileName, Date.now() + MEDIA_MISS_TTL_MS);
+      return null;
+    }
 
     const chunkCount = metadata.chunkCount || 1;
     const chunkPromises = [];
@@ -515,7 +638,9 @@ export async function getMediaFromFirestore(
 
     return { metadata, base64Data: fullBase64 };
   } catch (err) {
-    console.error(`Failed to retrieve media ${mediaIdOrFileName} from Firestore:`, err);
+    if (!markFirestoreQuotaExceeded(err, `getMedia(${mediaIdOrFileName})`)) {
+      console.warn(`Failed to retrieve media ${mediaIdOrFileName} from Firestore:`, err);
+    }
     return null;
   }
 }
@@ -525,6 +650,7 @@ export async function getMediaFromFirestore(
 // -------------------------------------------------------------
 
 export async function saveAdminAuthToFirestore(authData: Record<string, any>): Promise<boolean> {
+  if (isFirestoreQuotaActive()) return false;
   try {
     const db = getFirestoreDb();
     const docRef = doc(db, 'system', 'admin_auth');
@@ -532,12 +658,15 @@ export async function saveAdminAuthToFirestore(authData: Record<string, any>): P
     await setDoc(docRef, { ...cleaned, updatedAt: new Date().toISOString() }, { merge: true });
     return true;
   } catch (err) {
-    console.warn('Failed to save admin auth to Firestore:', err);
+    if (!markFirestoreQuotaExceeded(err, 'saveAdminAuth')) {
+      console.warn('Failed to save admin auth to Firestore:', err);
+    }
     return false;
   }
 }
 
 export async function getAdminAuthFromFirestore(): Promise<Record<string, any> | null> {
+  if (isFirestoreQuotaActive()) return null;
   try {
     const db = getFirestoreDb();
     const docRef = doc(db, 'system', 'admin_auth');
@@ -549,7 +678,9 @@ export async function getAdminAuthFromFirestore(): Promise<Record<string, any> |
     }
     return null;
   } catch (err) {
-    console.warn('Failed to get admin auth from Firestore:', err);
+    if (!markFirestoreQuotaExceeded(err, 'getAdminAuth')) {
+      console.warn('Failed to get admin auth from Firestore:', err);
+    }
     return null;
   }
 }

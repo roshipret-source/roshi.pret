@@ -34,6 +34,16 @@ interface AddProductModalProps {
 }
 
 const COMMON_SIZES = ['XS', 'S', 'M', 'L', 'XL', 'Standard', 'Free Size'];
+const HAIR_CARE_SIZES = [
+  '50ml Dropper',
+  '100ml Bottle',
+  '150ml Spray',
+  '200ml Family Value Pack',
+  '250ml Dispenser Pump',
+  '500ml Salon Size',
+  '200g Jar',
+  'Standard',
+];
 const COMMON_COLORS = [
   { name: 'Black', hex: '#111827' },
   { name: 'White', hex: '#FFFFFF' },
@@ -163,6 +173,7 @@ const AddProductModalForm: React.FC<AddProductModalFormProps> = ({
 
   const [customColorName, setCustomColorName] = useState('');
   const [customColorHex, setCustomColorHex] = useState('#B91C1C');
+  const [customSizeName, setCustomSizeName] = useState('');
 
   // Error validation
   const [error, setError] = useState<string | null>(null);
@@ -215,6 +226,13 @@ const AddProductModalForm: React.FC<AddProductModalFormProps> = ({
       { name: customColorName.trim(), hex: customColorHex },
     ]);
     setCustomColorName('');
+  };
+
+  const handleAddCustomSize = () => {
+    const clean = customSizeName.trim();
+    if (!clean) return;
+    setSelectedSizes((prev) => (prev.includes(clean) ? prev : [...prev, clean]));
+    setCustomSizeName('');
   };
 
   // Auto-generate SKU based on product name, category and subcategory
@@ -274,8 +292,16 @@ const AddProductModalForm: React.FC<AddProductModalFormProps> = ({
       videos,
       sizes: selectedSizes.length > 0 ? selectedSizes : ['Standard'],
       colors: selectedColors.length > 0 ? selectedColors : [{ name: 'Default', hex: '#111827' }],
-      fabric: editingProduct?.fabric || 'Combed Cotton / Raw Silk Blend',
-      care: editingProduct?.care || 'Dry clean or gentle hand wash cold.',
+      fabric:
+        editingProduct?.fabric ||
+        (category === 'herbal-oil'
+          ? '100% Pure Cold-Pressed Botanical Oils & Extracts'
+          : 'Combed Cotton / Raw Silk Blend'),
+      care:
+        editingProduct?.care ||
+        (category === 'herbal-oil'
+          ? 'Store in a cool, dry place away from direct sunlight.'
+          : 'Dry clean or gentle hand wash cold.'),
       rating: editingProduct?.rating || 5,
       reviewCount: editingProduct?.reviewCount || 1,
       badge: numericSale ? 'SALE' : 'NEW',
@@ -413,6 +439,13 @@ const AddProductModalForm: React.FC<AddProductModalFormProps> = ({
                     setCategory(newCat);
                     if (nextSubName) {
                       setSubcategory(nextSubName);
+                    }
+                    if (!editingProduct && newCat === 'herbal-oil') {
+                      setSelectedSizes(['100ml Bottle', '200ml Family Value Pack']);
+                      setSelectedColors([{ name: 'Amber Botanical Extract', hex: '#C9AA72' }]);
+                    } else if (!editingProduct && category === 'herbal-oil') {
+                      setSelectedSizes(['S', 'M', 'L']);
+                      setSelectedColors([{ name: 'Burgundy / Maroon', hex: '#831843' }]);
                     }
                   }}
                   className="w-full px-3.5 py-2.5 bg-white border border-stone-300 rounded-xl text-sm focus:outline-none focus:border-[#B91C1C]"
@@ -699,10 +732,17 @@ const AddProductModalForm: React.FC<AddProductModalFormProps> = ({
             {/* Sizes selector */}
             <div>
               <label className="block text-xs font-semibold text-stone-700 mb-2">
-                Select Available Sizes (Click to toggle)
+                {category === 'herbal-oil'
+                  ? 'Select Available Pack Sizes / Variations (Click to toggle)'
+                  : 'Select Available Sizes (Click to toggle)'}
               </label>
               <div className="flex flex-wrap gap-2">
-                {COMMON_SIZES.map((sz) => {
+                {Array.from(
+                  new Set([
+                    ...(category === 'herbal-oil' ? HAIR_CARE_SIZES : COMMON_SIZES),
+                    ...selectedSizes,
+                  ])
+                ).map((sz) => {
                   const isSelected = selectedSizes.includes(sz);
                   return (
                     <button
@@ -719,6 +759,27 @@ const AddProductModalForm: React.FC<AddProductModalFormProps> = ({
                     </button>
                   );
                 })}
+              </div>
+
+              <div className="flex items-center gap-2 pt-2.5 mt-2.5 border-t border-stone-200">
+                <input
+                  type="text"
+                  placeholder={
+                    category === 'herbal-oil'
+                      ? 'Custom pack size (e.g. 300ml Refill Pack)'
+                      : 'Custom size (e.g. XXL)'
+                  }
+                  value={customSizeName}
+                  onChange={(e) => setCustomSizeName(e.target.value)}
+                  className="flex-1 px-3 py-1.5 bg-white border border-stone-300 rounded-lg text-xs"
+                />
+                <button
+                  type="button"
+                  onClick={handleAddCustomSize}
+                  className="py-1.5 px-3 bg-stone-700 text-white text-xs font-semibold rounded-lg hover:bg-stone-800 shrink-0"
+                >
+                  Add Variation
+                </button>
               </div>
             </div>
 

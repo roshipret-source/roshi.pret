@@ -228,7 +228,13 @@ export const ProductReviewsSection: React.FC<ProductReviewsSectionProps> = ({ pr
               Customer Reviews & Ratings
             </h2>
             <p className="text-sm text-stone-600 max-w-xl mt-1 leading-relaxed">
-              Real feedback from verified patrons across Pakistan regarding <strong className="text-stone-800 font-medium">{product.name}</strong>, fit, fabric feel, and bespoke Atelier tailoring.
+              {product.category === 'herbal-oil' ? (
+                <>Real feedback from verified patrons across Pakistan regarding <strong className="text-stone-800 font-medium">{product.name}</strong>, botanical aroma, absorption, and visible results.</>
+              ) : product.category === 'accessories' ? (
+                <>Real feedback from verified patrons across Pakistan regarding <strong className="text-stone-800 font-medium">{product.name}</strong>, finish, craftsmanship, and everyday durability.</>
+              ) : (
+                <>Real feedback from verified patrons across Pakistan regarding <strong className="text-stone-800 font-medium">{product.name}</strong>, fit, fabric feel, and bespoke Atelier tailoring.</>
+              )}
             </p>
           </div>
 
@@ -404,7 +410,7 @@ export const ProductReviewsSection: React.FC<ProductReviewsSectionProps> = ({ pr
               No matching reviews found
             </h4>
             <p className="text-xs text-stone-500 max-w-sm mx-auto">
-              Try adjusting your rating filters, or be the first to leave a review for this garment.
+              Try adjusting your rating filters, or be the first to leave a review for this {product.category === 'herbal-oil' || product.category === 'accessories' ? 'product' : 'garment'}.
             </p>
             <button
               onClick={() => {

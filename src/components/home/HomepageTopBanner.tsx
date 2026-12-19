@@ -222,13 +222,17 @@ export const HomepageTopBanner: React.FC = () => {
       return;
     }
 
+    if (lower === 'herbal-oil') {
+      navigate('herbal-oil', undefined, 'herbal-oil');
+      return;
+    }
+
     if (
       lower === 'shop' ||
       lower === 'women' ||
       lower === 'men' ||
       lower === 'kids' ||
       lower === 'western-wear' ||
-      lower === 'herbal-oil' ||
       lower === 'accessories' ||
       lower === 'collections' ||
       lower === 'new-arrivals' ||
@@ -260,8 +264,8 @@ export const HomepageTopBanner: React.FC = () => {
       navigate('men');
     } else if (lower.includes('kid')) {
       navigate('kids');
-    } else if (lower.includes('oil') || lower.includes('herbal')) {
-      navigate('herbal-oil');
+    } else if (lower.includes('oil') || lower.includes('herbal') || lower.includes('hair')) {
+      navigate('herbal-oil', undefined, 'herbal-oil');
     } else if (lower.includes('collection')) {
       navigate('collections');
     } else if (lower.includes('arrival')) {

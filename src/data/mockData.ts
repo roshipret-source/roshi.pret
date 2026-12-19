@@ -5055,7 +5055,7 @@ export const INITIAL_HERBAL_ESSENCE_SETTINGS: HerbalEssenceSettings = {
   offerValidityText: 'Valid until stock lasts',
   showPrimaryButton: true,
   primaryButtonText: 'Shop Now',
-  primaryButtonLink: 'product-detail',
+  primaryButtonLink: 'herbal-oil',
   showSecondaryButton: true,
   secondaryButtonText: 'Instant Buy Now',
   secondaryButtonLink: 'checkout',

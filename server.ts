@@ -40,6 +40,7 @@ import {
   saveMediaToFirestore,
   getMediaFromFirestore,
   verifyFirestoreConnection,
+  isFirestoreQuotaActive,
 } from './src/services/firebaseStoreService';
 import { handleAdminAuthAction } from './api/admin/[action]';
 
@@ -73,7 +74,7 @@ function isSafeMediaUrl(rawUrl: unknown): rawUrl is string {
   );
 }
 
-// Fallback restoration from Firestore for any media file on /uploads (with responsive variant fallback)
+// Serve local disk assets first (uploads/, public/uploads/, dist/uploads/) before querying Firestore
 app.get('/uploads/:fileName', async (req, res, next) => {
   const safeTarget = resolveSafeUploadPath(req.params.fileName);
   if (!safeTarget) {
@@ -82,24 +83,27 @@ app.get('/uploads/:fileName', async (req, res, next) => {
   const { fileName, filePath } = safeTarget;
   res.setHeader('X-Content-Type-Options', 'nosniff');
 
+  // 1. Primary runtime uploads directory
   if (fs.existsSync(filePath)) {
     return next();
   }
 
-  try {
-    const restored = await getMediaFromFirestore(fileName);
-    if (restored && restored.base64Data) {
-      const buffer = Buffer.from(restored.base64Data, 'base64');
-      fs.writeFileSync(filePath, buffer);
-      res.setHeader('Content-Type', restored.metadata.mimeType || 'application/octet-stream');
-      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-      return res.sendFile(filePath);
-    }
-  } catch (err) {
-    console.warn(`Firestore upload restore attempt for ${fileName} failed:`, err);
+  // 2. Bundled public/uploads and dist/uploads directories (checked BEFORE Firestore to avoid unnecessary read quota usage)
+  const publicUploadsRoot = path.resolve(__dirname, 'public', 'uploads') + path.sep;
+  const publicUploadsPath = path.resolve(__dirname, 'public', 'uploads', fileName);
+  if (publicUploadsPath.startsWith(publicUploadsRoot) && fs.existsSync(publicUploadsPath)) {
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    return res.sendFile(publicUploadsPath);
   }
 
-  // Transparent fallback if a responsive sibling (*__w640.webp / *__w1024.webp) is missing -> serve primary .webp
+  const distUploadsRoot = path.resolve(__dirname, 'dist', 'uploads') + path.sep;
+  const distUploadsPath = path.resolve(__dirname, 'dist', 'uploads', fileName);
+  if (distUploadsPath.startsWith(distUploadsRoot) && fs.existsSync(distUploadsPath)) {
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    return res.sendFile(distUploadsPath);
+  }
+
+  // 3. Transparent responsive variant fallback (*__w640.webp / *__w1024.webp) on local disk first
   const variantMatch = fileName.match(/^(.+)__w(?:640|1024)\.webp$/i);
   if (variantMatch) {
     const primaryTarget = resolveSafeUploadPath(`${variantMatch[1]}.webp`);
@@ -109,16 +113,50 @@ app.get('/uploads/:fileName', async (req, res, next) => {
         res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
         return res.sendFile(primaryTarget.filePath);
       }
-      try {
-        const restoredPrimary = await getMediaFromFirestore(primaryTarget.fileName);
-        if (restoredPrimary && restoredPrimary.base64Data) {
-          const buffer = Buffer.from(restoredPrimary.base64Data, 'base64');
-          fs.writeFileSync(primaryTarget.filePath, buffer);
-          res.setHeader('Content-Type', restoredPrimary.metadata.mimeType || 'image/webp');
-          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-          return res.sendFile(primaryTarget.filePath);
-        }
-      } catch {}
+      const primaryPublic = path.resolve(__dirname, 'public', 'uploads', primaryTarget.fileName);
+      if (primaryPublic.startsWith(publicUploadsRoot) && fs.existsSync(primaryPublic)) {
+        res.setHeader('Content-Type', 'image/webp');
+        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        return res.sendFile(primaryPublic);
+      }
+      const primaryDist = path.resolve(__dirname, 'dist', 'uploads', primaryTarget.fileName);
+      if (primaryDist.startsWith(distUploadsRoot) && fs.existsSync(primaryDist)) {
+        res.setHeader('Content-Type', 'image/webp');
+        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        return res.sendFile(primaryDist);
+      }
+    }
+  }
+
+  // 4. Last-resort cloud recovery from Firestore only when absent from all disk directories
+  if (!isFirestoreQuotaActive()) {
+    try {
+      const restored = await getMediaFromFirestore(fileName);
+      if (restored && restored.base64Data) {
+        const buffer = Buffer.from(restored.base64Data, 'base64');
+        fs.writeFileSync(filePath, buffer);
+        res.setHeader('Content-Type', restored.metadata.mimeType || 'application/octet-stream');
+        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        return res.sendFile(filePath);
+      }
+    } catch (err) {
+      console.warn(`Firestore upload restore attempt for ${fileName} failed:`, err);
+    }
+
+    if (variantMatch) {
+      const primaryTarget = resolveSafeUploadPath(`${variantMatch[1]}.webp`);
+      if (primaryTarget) {
+        try {
+          const restoredPrimary = await getMediaFromFirestore(primaryTarget.fileName);
+          if (restoredPrimary && restoredPrimary.base64Data) {
+            const buffer = Buffer.from(restoredPrimary.base64Data, 'base64');
+            fs.writeFileSync(primaryTarget.filePath, buffer);
+            res.setHeader('Content-Type', restoredPrimary.metadata.mimeType || 'image/webp');
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+            return res.sendFile(primaryTarget.filePath);
+          }
+        } catch {}
+      }
     }
   }
 
@@ -136,23 +174,32 @@ app.use(
   })
 );
 
-// Dedicated Cloud Media Endpoint with range support and Firestore automatic recovery
+// Dedicated Cloud Media Endpoint with local disk check first and Firestore automatic recovery
 app.get('/api/media/:mediaId', async (req, res) => {
   try {
     const { mediaId } = req.params;
     const cleanId = mediaId.replace(/[^a-zA-Z0-9_-]/g, '_');
 
-    // 1. Check local disk
-    const matchingFile = fs.existsSync(uploadsDir)
-      ? fs.readdirSync(uploadsDir).find((f) => f.replace(/[^a-zA-Z0-9_-]/g, '_') === cleanId || f.startsWith(cleanId))
-      : null;
-
-    if (matchingFile) {
-      const filePath = path.join(uploadsDir, matchingFile);
-      return res.sendFile(filePath);
+    // 1. Check local disk folders (uploads/, public/uploads/, dist/uploads/)
+    const candidateDirs = [
+      uploadsDir,
+      path.resolve(__dirname, 'public', 'uploads'),
+      path.resolve(__dirname, 'dist', 'uploads'),
+    ];
+    for (const dir of candidateDirs) {
+      if (!fs.existsSync(dir)) continue;
+      const matchingFile = fs
+        .readdirSync(dir)
+        .find((f) => f.replace(/[^a-zA-Z0-9_-]/g, '_') === cleanId || f.startsWith(cleanId));
+      if (matchingFile) {
+        return res.sendFile(path.join(dir, matchingFile));
+      }
     }
 
-    // 2. Fetch from Cloud Firestore
+    // 2. Fetch from Cloud Firestore if quota allows
+    if (isFirestoreQuotaActive()) {
+      return res.status(404).json({ error: 'Media asset unavailable while cloud quota resets' });
+    }
     const restored = await getMediaFromFirestore(cleanId);
     if (!restored || !restored.base64Data) {
       return res.status(404).json({ error: 'Media asset not found in persistent cloud storage' });

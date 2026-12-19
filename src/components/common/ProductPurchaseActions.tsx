@@ -10,6 +10,7 @@ export interface ProductPurchaseActionsProps {
   selectedSize?: string;
   selectedColor?: string;
   quantity?: number;
+  directCardAction?: boolean;
   onSizeSelect?: (size: string) => void;
   onColorSelect?: (color: string) => void;
   onQuantityChange?: (qty: number) => void;
@@ -22,6 +23,7 @@ export const ProductPurchaseActions: React.FC<ProductPurchaseActionsProps> = ({
   selectedSize: externalSelectedSize,
   selectedColor: externalSelectedColor,
   quantity: externalQuantity,
+  directCardAction = false,
   onSizeSelect,
   onColorSelect,
   onQuantityChange,
@@ -111,8 +113,8 @@ export const ProductPurchaseActions: React.FC<ProductPurchaseActionsProps> = ({
       return;
     }
 
-    // On card level: if product has multiple sizes/colors, prompt selection before checkout
-    if (hasRequiredOptions) {
+    // On card level: if product has multiple sizes/colors, prompt selection unless directCardAction is enabled
+    if (!directCardAction && hasRequiredOptions) {
       setModalMode('buyNow');
       setIsOptionModalOpen(true);
     } else {
@@ -139,8 +141,8 @@ export const ProductPurchaseActions: React.FC<ProductPurchaseActionsProps> = ({
       return;
     }
 
-    // On card level: if multiple sizes and customer hasn't selected one explicitly, open modal
-    if (hasRequiredOptions) {
+    // On card level: if multiple sizes and customer hasn't selected one explicitly, open modal unless directCardAction is enabled
+    if (!directCardAction && hasRequiredOptions) {
       setModalMode('addToCart');
       setIsOptionModalOpen(true);
     } else {
@@ -229,7 +231,7 @@ export const ProductPurchaseActions: React.FC<ProductPurchaseActionsProps> = ({
           type="button"
           onClick={handleBuyNowClick}
           disabled={isOutOfStock}
-          className={`py-2 px-1 text-[11px] uppercase tracking-wider font-semibold flex items-center justify-center gap-1 transition-colors ${
+          className={`py-2 px-1 text-[10px] sm:text-[11px] uppercase tracking-tight sm:tracking-wider font-semibold flex items-center justify-center gap-1 whitespace-nowrap transition-colors ${
             isOutOfStock
               ? 'bg-stone-200 text-stone-400 cursor-not-allowed border border-stone-300'
               : 'bg-[#B91C1C] hover:bg-[#7F1D1D] text-white shadow-xs cursor-pointer'
@@ -237,7 +239,7 @@ export const ProductPurchaseActions: React.FC<ProductPurchaseActionsProps> = ({
           title={isOutOfStock ? 'Currently Out of Stock' : 'Direct Quick Purchase'}
           aria-label={isOutOfStock ? 'Sold out' : `Buy ${product.name} now`}
         >
-          <Zap className="w-3 h-3 text-[#C9AA72]" />
+          <Zap className="w-3 h-3 text-[#C9AA72] shrink-0" />
           <span>Buy Now</span>
         </button>
 
@@ -246,7 +248,7 @@ export const ProductPurchaseActions: React.FC<ProductPurchaseActionsProps> = ({
           type="button"
           onClick={handleAddToCartClick}
           disabled={isOutOfStock}
-          className={`py-2 px-1 text-[11px] uppercase tracking-wider font-semibold flex items-center justify-center gap-1 transition-colors ${
+          className={`py-2 px-1 text-[10px] sm:text-[11px] uppercase tracking-tight sm:tracking-wider font-semibold flex items-center justify-center gap-1 whitespace-nowrap transition-colors ${
             isOutOfStock
               ? 'bg-stone-100 text-stone-400 cursor-not-allowed border border-stone-200'
               : 'bg-[#211C1D] hover:bg-black text-white shadow-xs cursor-pointer'
@@ -254,7 +256,7 @@ export const ProductPurchaseActions: React.FC<ProductPurchaseActionsProps> = ({
           title={isOutOfStock ? 'Currently Out of Stock' : 'Add to Cart'}
           aria-label={isOutOfStock ? 'Sold out' : `Add ${product.name} to cart`}
         >
-          <ShoppingBag className="w-3 h-3 text-[#C9AA72]" />
+          <ShoppingBag className="w-3 h-3 text-[#C9AA72] shrink-0" />
           <span>Add to Cart</span>
         </button>
       </div>
@@ -312,14 +314,16 @@ export const ProductPurchaseActions: React.FC<ProductPurchaseActionsProps> = ({
                     <span className="font-semibold text-[#211C1D] uppercase tracking-wider text-[11px]">
                       Select Size: <strong className="text-[#B91C1C]">{activeSize}</strong>
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => openSizeGuide(product.category)}
-                      className="text-[11px] text-[#B91C1C] hover:underline flex items-center gap-1 font-medium cursor-pointer"
-                    >
-                      <Ruler className="w-3 h-3" />
-                      <span>Size Guide</span>
-                    </button>
+                    {isApparelProduct && (
+                      <button
+                        type="button"
+                        onClick={() => openSizeGuide(product.category)}
+                        className="text-[11px] text-[#B91C1C] hover:underline flex items-center gap-1 font-medium cursor-pointer"
+                      >
+                        <Ruler className="w-3 h-3" />
+                        <span>Size Guide</span>
+                      </button>
+                    )}
                   </div>
                   <div className="flex flex-wrap gap-1.5">
                     {availableSizes.map((s) => {

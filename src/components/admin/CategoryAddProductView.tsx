@@ -347,6 +347,16 @@ export const APPROVED_SUBCATEGORIES: Record<ProductCategory, SubcategoryConfig[]
 };
 
 const COMMON_SIZES = ['XS', 'S', 'M', 'L', 'XL', 'Standard', 'Free Size'];
+const HAIR_CARE_SIZES = [
+  '50ml Dropper',
+  '100ml Bottle',
+  '150ml Spray',
+  '200ml Family Value Pack',
+  '250ml Dispenser Pump',
+  '500ml Salon Size',
+  '200g Jar',
+  'Standard',
+];
 const COMMON_COLORS = [
   { name: 'Black', hex: '#111827' },
   { name: 'White', hex: '#FFFFFF' },
@@ -494,6 +504,7 @@ export const CategoryAddProductView: React.FC<CategoryAddProductViewProps> = ({
   );
   const [customColorName, setCustomColorName] = useState('');
   const [customColorHex, setCustomColorHex] = useState('#B91C1C');
+  const [customSizeName, setCustomSizeName] = useState('');
 
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -773,8 +784,16 @@ export const CategoryAddProductView: React.FC<CategoryAddProductViewProps> = ({
       videos: formVideos,
       sizes: formSizes.length > 0 ? formSizes : ['Standard'],
       colors: formColors.length > 0 ? formColors : [{ name: 'Default', hex: '#111827' }],
-      fabric: editingTargetProduct?.fabric || 'Luxury Combed Cotton / Raw Silk Blend',
-      care: editingTargetProduct?.care || 'Dry clean recommended or gentle cold hand wash.',
+      fabric:
+        editingTargetProduct?.fabric ||
+        (selectedDeptId === 'herbal-oil'
+          ? '100% Pure Cold-Pressed Botanical Oils & Extracts'
+          : 'Luxury Combed Cotton / Raw Silk Blend'),
+      care:
+        editingTargetProduct?.care ||
+        (selectedDeptId === 'herbal-oil'
+          ? 'Store in a cool, dry place away from direct sunlight.'
+          : 'Dry clean recommended or gentle cold hand wash.'),
       rating: editingTargetProduct?.rating || 5,
       reviewCount: editingTargetProduct?.reviewCount || 1,
       badge: numSale ? 'SALE' : 'NEW',
@@ -834,6 +853,13 @@ export const CategoryAddProductView: React.FC<CategoryAddProductViewProps> = ({
       { name: customColorName.trim(), hex: customColorHex },
     ]);
     setCustomColorName('');
+  };
+
+  const handleAddCustomSize = () => {
+    const clean = customSizeName.trim();
+    if (!clean) return;
+    setFormSizes((prev) => (prev.includes(clean) ? prev : [...prev, clean]));
+    setCustomSizeName('');
   };
 
   // Back Navigation Handlers
@@ -1742,10 +1768,17 @@ export const CategoryAddProductView: React.FC<CategoryAddProductViewProps> = ({
             {/* Sizes */}
             <div>
               <label className="block text-xs font-semibold text-stone-700 mb-2">
-                Sizes (Click to toggle)
+                {selectedDeptId === 'herbal-oil'
+                  ? 'Pack Sizes / Variations (Click to toggle)'
+                  : 'Sizes (Click to toggle)'}
               </label>
               <div className="flex flex-wrap gap-2">
-                {COMMON_SIZES.map((sz) => {
+                {Array.from(
+                  new Set([
+                    ...(selectedDeptId === 'herbal-oil' ? HAIR_CARE_SIZES : COMMON_SIZES),
+                    ...formSizes,
+                  ])
+                ).map((sz) => {
                   const isSel = formSizes.includes(sz);
                   return (
                     <button
@@ -1762,6 +1795,27 @@ export const CategoryAddProductView: React.FC<CategoryAddProductViewProps> = ({
                     </button>
                   );
                 })}
+              </div>
+
+              <div className="flex items-center gap-2 pt-2.5 mt-2.5 border-t border-stone-200">
+                <input
+                  type="text"
+                  placeholder={
+                    selectedDeptId === 'herbal-oil'
+                      ? 'Custom pack size (e.g. 300ml Refill Pack)'
+                      : 'Custom size (e.g. XXL)'
+                  }
+                  value={customSizeName}
+                  onChange={(e) => setCustomSizeName(e.target.value)}
+                  className="flex-1 px-3 py-1.5 bg-white border border-stone-300 rounded-lg text-xs"
+                />
+                <button
+                  type="button"
+                  onClick={handleAddCustomSize}
+                  className="py-1.5 px-3 bg-stone-700 text-white text-xs font-semibold rounded-lg hover:bg-stone-800 shrink-0"
+                >
+                  Add Variation
+                </button>
               </div>
             </div>
 

@@ -456,6 +456,8 @@ export interface StoreCategory {
   symbol?: string;
   order?: number;
   subcategories?: SubcategoryItem[];
+  images?: string[];
+  videos?: string[];
   comingSoon?: boolean;
 }
 

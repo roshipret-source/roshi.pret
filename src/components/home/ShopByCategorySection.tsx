@@ -95,7 +95,20 @@ export const ShopByCategorySection: React.FC = () => {
             return (
               <div
                 key={cat.id}
-                onClick={() => navigate(cat.categoryKey, undefined, cat.categoryKey)}
+                role="button"
+                tabIndex={0}
+                aria-label={`Explore ${displayTitle}`}
+                onClick={() => {
+                  navigate(cat.categoryKey, undefined, cat.categoryKey);
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    navigate(cat.categoryKey, undefined, cat.categoryKey);
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                  }
+                }}
                 className="group cursor-pointer relative flex flex-col bg-white rounded-2xl overflow-hidden border border-stone-200 hover:border-[#B91C1C]/50 shadow-sm hover:shadow-xl transition-all duration-300 transform hover:-translate-y-1"
               >
                 {/* Image Frame with Aspect Ratio */}

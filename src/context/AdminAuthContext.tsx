@@ -103,8 +103,12 @@ export const AdminAuthProvider: React.FC<{ children: ReactNode }> = ({ children 
       });
       const data = await safeParseJson(res);
       if (res.ok && data) {
-        setIsSetupCompleted(Boolean(data.setupCompleted));
-        setRequiresEmailVerification(Boolean(data.requiresVerification));
+        const shouldShowSetup = data.setupCompleted === false && !data.verificationUnavailable;
+        setIsSetupCompleted(!shouldShowSetup);
+        setRequiresEmailVerification(shouldShowSetup && Boolean(data.requiresVerification));
+        if (data.verificationUnavailable && data.message) {
+          setAuthError(String(data.message));
+        }
         if (data.pendingEmail) setPendingEmail(data.pendingEmail);
         if (data.pendingUsername) setPendingUsername(data.pendingUsername);
       }
@@ -125,12 +129,17 @@ export const AdminAuthProvider: React.FC<{ children: ReactNode }> = ({ children 
       });
       const statusData = await safeParseJson(statusRes);
       if (statusRes.ok && statusData) {
-        setIsSetupCompleted(Boolean(statusData.setupCompleted));
-        setRequiresEmailVerification(Boolean(statusData.requiresVerification));
+        const shouldShowSetup = statusData.setupCompleted === false && !statusData.verificationUnavailable;
+        setIsSetupCompleted(!shouldShowSetup);
+        setRequiresEmailVerification(shouldShowSetup && Boolean(statusData.requiresVerification));
         if (statusData.pendingEmail) setPendingEmail(statusData.pendingEmail);
         if (statusData.pendingUsername) setPendingUsername(statusData.pendingUsername);
 
-        if (!statusData.setupCompleted) {
+        if (statusData.verificationUnavailable && statusData.message) {
+          setAuthError(String(statusData.message));
+        }
+
+        if (shouldShowSetup) {
           inMemoryTokenRef.current = null;
           setIsAdminAuthenticated(false);
           setAdminUser(null);

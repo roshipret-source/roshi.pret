@@ -89,29 +89,45 @@ export const ProductDetailView: React.FC = () => {
       .filter((p): p is typeof product => Boolean(p));
   }, [recentlyViewedIds, product, products]);
 
+  const [brokenMediaUrls, setBrokenMediaUrls] = useState<Record<string, boolean>>({});
+
   // Unified Media: up to 5 images + up to 2 videos
   const mediaItems = useMemo(() => {
     if (!product) return [];
     const items: { type: 'image' | 'video'; url: string; label: string }[] = [];
     (product.images || []).slice(0, 5).forEach((url, i) => {
-      if (url && url.trim()) {
-        items.push({ type: 'image', url: url.trim(), label: `Image ${i + 1}` });
+      const clean = typeof url === 'string' ? url.trim() : '';
+      if (clean && !brokenMediaUrls[clean]) {
+        items.push({ type: 'image', url: clean, label: `Image ${i + 1}` });
       }
     });
     (product.videos || []).slice(0, 2).forEach((url, i) => {
-      if (url && url.trim()) {
-        items.push({ type: 'video', url: url.trim(), label: `Video ${i + 1}` });
+      const clean = typeof url === 'string' ? url.trim() : '';
+      if (clean) {
+        items.push({ type: 'video', url: clean, label: `Video ${i + 1}` });
       }
     });
     return items;
-  }, [product]);
+  }, [product, brokenMediaUrls]);
 
   const [activeMediaIdx, setActiveMediaIdx] = useState(0);
 
   useEffect(() => {
-    setActiveMediaIdx(0);
+    let targetIdx = 0;
+    try {
+      const requestedUrl = sessionStorage.getItem('roshis_pdp_focus_media_url');
+      if (requestedUrl && mediaItems.length > 0) {
+        const foundIdx = mediaItems.findIndex((m) => m.url === requestedUrl);
+        if (foundIdx >= 0) targetIdx = foundIdx;
+        sessionStorage.removeItem('roshis_pdp_focus_media_url');
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    setActiveMediaIdx(targetIdx);
   }, [product?.id]);
 
+  const isHairCareProduct = product?.category === 'herbal-oil';
   const isApparelProduct = product.category !== 'herbal-oil' && product.category !== 'accessories';
 
   // Compute available sizes:
@@ -254,7 +270,8 @@ export const ProductDetailView: React.FC = () => {
     setSelectedColor(initialColor);
     setHoveredColor(null);
     setSavedMeasurements(null);
-  }, [product.id, isApparelProduct, product.colors, product.sizes]);
+    setQuantity(1);
+  }, [product.id, isApparelProduct]);
 
   if (!product) {
     return (
@@ -592,10 +609,10 @@ export const ProductDetailView: React.FC = () => {
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-8 sm:pt-12">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-14">
           
-          {/* Gallery Left (7 columns) */}
+          {/* Media Left (7 columns) */}
           <div className="lg:col-span-7 flex flex-col-reverse md:flex-row gap-4">
-            {/* Thumbnails strip */}
-            {mediaItems.length > 1 && (
+            {/* Thumbnails strip (Hidden for Hair Care to remove gallery switching) */}
+            {!isHairCareProduct && mediaItems.length > 1 && (
               <div className="flex md:flex-col gap-3 overflow-x-auto md:overflow-y-auto shrink-0 md:w-20 scrollbar-none">
                 {mediaItems.map((item, idx) => (
                   <button
@@ -607,7 +624,17 @@ export const ProductDetailView: React.FC = () => {
                     title={item.label}
                   >
                     {item.type === 'image' ? (
-                      <img src={item.url} alt={item.label} className="w-full h-full object-cover" />
+                      <img
+                        src={item.url}
+                        alt={item.label}
+                        referrerPolicy="no-referrer"
+                        onError={() =>
+                          setBrokenMediaUrls((prev) =>
+                            prev[item.url] ? prev : { ...prev, [item.url]: true }
+                          )
+                        }
+                        className="w-full h-full object-cover"
+                      />
                     ) : (
                       <div className="w-full h-full relative bg-stone-950 flex flex-col items-center justify-center">
                         <video src={item.url} preload="metadata" className="w-full h-full object-cover opacity-60 pointer-events-none" />
@@ -626,7 +653,7 @@ export const ProductDetailView: React.FC = () => {
               </div>
             )}
 
-            {/* Main Stage Image (with High-Resolution Hover Zoom) or Video */}
+            {/* Main Media Stage: Clean direct image/video for Hair Care (no zoom/fullscreen/gallery), zoom inspector for Apparel */}
             {mediaItems[activeMediaIdx]?.type === 'video' ? (
               <div className="flex-1 relative aspect-[3/4] bg-black overflow-hidden border border-[#211C1D]/10 shadow-sm flex items-center justify-center">
                 <video
@@ -643,6 +670,45 @@ export const ProductDetailView: React.FC = () => {
                     <span>{mediaItems[activeMediaIdx].label}</span>
                   </span>
                 </div>
+                <div className="absolute top-4 right-4 z-10">
+                  <button
+                    type="button"
+                    onClick={handleShareClick}
+                    className="w-10 h-10 rounded-full bg-white/95 hover:bg-white text-stone-800 hover:text-[#B91C1C] flex items-center justify-center transition-colors shadow-sm cursor-pointer border border-stone-200/80"
+                    title="Share product direct link"
+                    aria-label="Share product direct link"
+                  >
+                    {isCopied ? (
+                      <Check className="w-4 h-4 text-emerald-700" />
+                    ) : (
+                      <Share2 className="w-4 h-4" />
+                    )}
+                  </button>
+                </div>
+              </div>
+            ) : isHairCareProduct ? (
+              <div className="flex-1 relative aspect-[3/4] bg-[#F5EFE6] overflow-hidden border border-[#211C1D]/10 shadow-sm">
+                <img
+                  src={mediaItems[activeMediaIdx]?.url || product.images[0]}
+                  alt={product.name}
+                  referrerPolicy="no-referrer"
+                  onError={() => {
+                    const currentUrl = mediaItems[activeMediaIdx]?.url;
+                    if (currentUrl) {
+                      setBrokenMediaUrls((prev) =>
+                        prev[currentUrl] ? prev : { ...prev, [currentUrl]: true }
+                      );
+                    }
+                  }}
+                  className="w-full h-full object-cover object-top"
+                />
+                {product.badge && (
+                  <div className="absolute top-4 left-4 z-10 pointer-events-none">
+                    <span className="text-xs uppercase tracking-widest font-semibold px-2.5 py-1 bg-[#211C1D] text-white shadow-xs">
+                      {product.badge}
+                    </span>
+                  </div>
+                )}
                 <div className="absolute top-4 right-4 z-10">
                   <button
                     type="button"
@@ -862,20 +928,35 @@ export const ProductDetailView: React.FC = () => {
                   <span className="text-stone-400">Current Selection:</span>
                   <strong className="text-stone-900 font-medium">{selectedColor || 'Standard'}</strong>
                 </span>
-                <span className="text-emerald-700 font-medium flex items-center gap-1">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
-                  <span>In Stock</span>
-                </span>
+                {product.stock <= 0 || product.availability === 'out_of_stock' ? (
+                  <span className="text-red-600 font-medium flex items-center gap-1">
+                    <span className="w-1.5 h-1.5 rounded-full bg-red-500"></span>
+                    <span>Out of Stock</span>
+                  </span>
+                ) : product.stock <= product.lowStockThreshold ? (
+                  <span className="text-amber-700 font-medium flex items-center gap-1">
+                    <span className="w-1.5 h-1.5 rounded-full bg-amber-500"></span>
+                    <span>Low Stock ({product.stock} left)</span>
+                  </span>
+                ) : (
+                  <span className="text-emerald-700 font-medium flex items-center gap-1">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
+                    <span>In Stock</span>
+                  </span>
+                )}
               </div>
             </div>
 
-            {/* Size Selector with Size Guide & AI Smart Size Recommender */}
+            {/* Size / Pack Volume Selector */}
+            {availableSizes.length > 0 && (
             <div className="mb-6">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs mb-2">
                 <span className="font-semibold text-[#211C1D] uppercase tracking-wider">
-                  Select Size: <strong className="text-[#B91C1C] font-mono">{selectedSize}</strong>
+                  {product.category === 'herbal-oil' ? 'Select Size / Pack:' : 'Select Size:'}{' '}
+                  <strong className="text-[#B91C1C] font-mono">{selectedSize}</strong>
                 </span>
 
+                {isApparelProduct && (
                 <div className="flex items-center gap-3">
                   {/* AI Smart Size Recommender Trigger */}
                   <button
@@ -899,6 +980,7 @@ export const ProductDetailView: React.FC = () => {
                     <span>Size Chart</span>
                   </button>
                 </div>
+                )}
               </div>
 
               {/* Active AI Recommendation Alert / Banner */}
@@ -983,6 +1065,7 @@ export const ProductDetailView: React.FC = () => {
                 </div>
               )}
             </div>
+            )}
 
             {/* Stock status indicator */}
             <div className="mb-6">
@@ -1024,18 +1107,22 @@ export const ProductDetailView: React.FC = () => {
                 <div className="flex items-center border border-stone-300 bg-white">
                   <button
                     type="button"
+                    aria-label="Decrease quantity"
+                    disabled={quantity <= 1}
                     onClick={() => setQuantity(Math.max(1, quantity - 1))}
-                    className="px-3.5 py-2.5 text-sm hover:bg-stone-100 transition-colors cursor-pointer"
+                    className="px-3.5 py-2.5 text-sm hover:bg-stone-100 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
                   >
                     -
                   </button>
-                  <span className="px-4 py-2.5 font-mono text-xs font-semibold tabular-nums">
+                  <span data-testid="pdp-quantity-value" className="px-4 py-2.5 font-mono text-xs font-semibold tabular-nums">
                     {quantity}
                   </span>
                   <button
                     type="button"
-                    onClick={() => setQuantity(Math.min(product.stock, quantity + 1))}
-                    className="px-3.5 py-2.5 text-sm hover:bg-stone-100 transition-colors cursor-pointer"
+                    aria-label="Increase quantity"
+                    disabled={product.stock <= 0 || quantity >= product.stock}
+                    onClick={() => setQuantity(Math.min(Math.max(1, product.stock), quantity + 1))}
+                    className="px-3.5 py-2.5 text-sm hover:bg-stone-100 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
                   >
                     +
                   </button>
@@ -1169,28 +1256,51 @@ export const ProductDetailView: React.FC = () => {
                 </button>
                 {openAccordion === 'details' && (
                   <div className="pb-4 text-stone-600 space-y-2 leading-relaxed font-sans">
-                    <p>• Category: {product.category.toUpperCase()} · {product.subcategory}</p>
+                    <p>• Category: {product.category === 'herbal-oil' ? 'HAIR CARE' : product.category.toUpperCase()} · {product.subcategory}</p>
                     <p>• Collection: {product.collection}</p>
-                    <p>• Selected Colorway: <strong className="text-stone-900">{selectedColor || 'Standard'}</strong> ({availableColors.map((c) => c.name).join(', ')})</p>
-                    <p>• Pre-shrunk tailoring with double-twisted thread reinforcement.</p>
-                    <p>• Clean side-seam pockets on kurtas and tunics.</p>
+                    <p>• Selected Variant: <strong className="text-stone-900">{selectedColor || 'Standard'}</strong> ({availableColors.map((c) => c.name).join(', ')})</p>
+                    {product.category === 'herbal-oil' ? (
+                      <>
+                        <p>• 100% pure cold-pressed botanical formula prepared without harsh sulfates or parabens.</p>
+                        <p>• Dermatologically tested for scalp comfort and everyday hair nourishment.</p>
+                      </>
+                    ) : (
+                      <>
+                        <p>• Pre-shrunk tailoring with double-twisted thread reinforcement.</p>
+                        <p>• Clean side-seam pockets on kurtas and tunics.</p>
+                      </>
+                    )}
                   </div>
                 )}
               </div>
 
-              {/* Fabric & Care */}
+              {/* Fabric & Care / Ingredients & Usage */}
               <div>
                 <button
                   onClick={() => toggleAccordion('fabric')}
                   className="w-full py-3.5 flex items-center justify-between font-semibold uppercase tracking-wider text-[#211C1D]"
                 >
-                  <span>Fabric & Care</span>
+                  <span>{product.category === 'herbal-oil' ? 'Ingredients & Usage' : 'Fabric & Care'}</span>
                   {openAccordion === 'fabric' ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
                 </button>
                 {openAccordion === 'fabric' && (
                   <div className="pb-4 text-stone-600 space-y-2 leading-relaxed font-sans">
-                    <p><strong>Fabric Composition:</strong> {product.fabric}</p>
-                    <p><strong>Care Instructions:</strong> {product.care}</p>
+                    {product.category === 'herbal-oil' ? (
+                      <>
+                        <p>
+                          <strong>Key Botanicals:</strong>{' '}
+                          {product.fabric && !/cotton|silk|lawn|linen|cambric|chiffon|velvet|wool|khaddar/i.test(product.fabric)
+                            ? product.fabric
+                            : '100% Pure Cold-Pressed Botanical Oils & Extracts'}
+                        </p>
+                        <p><strong>How to Use:</strong> {product.care || 'Apply gently to scalp or damp hair as directed.'}</p>
+                      </>
+                    ) : (
+                      <>
+                        <p><strong>Fabric Composition:</strong> {product.fabric}</p>
+                        <p><strong>Care Instructions:</strong> {product.care}</p>
+                      </>
+                    )}
                   </div>
                 )}
               </div>
@@ -1224,9 +1334,19 @@ export const ProductDetailView: React.FC = () => {
                 </button>
                 {openAccordion === 'returns' && (
                   <div className="pb-4 text-stone-600 space-y-2 leading-relaxed font-sans">
-                    <p>• 7-day hassle-free size exchange policy across Pakistan.</p>
-                    <p>• Garment must be unworn, unwashed with original ROSHI’S brand tags intact.</p>
-                    <p>• Contact our customer concierge via WhatsApp or phone to request an exchange slip.</p>
+                    {isHairCareProduct ? (
+                      <>
+                        <p>• 7-day return policy for sealed, unopened bottles across Pakistan.</p>
+                        <p>• Product must remain unused with original ROSHI’S packaging and safety seal intact.</p>
+                        <p>• Contact our customer concierge via WhatsApp or phone for assistance.</p>
+                      </>
+                    ) : (
+                      <>
+                        <p>• 7-day hassle-free size exchange policy across Pakistan.</p>
+                        <p>• Garment must be unworn, unwashed with original ROSHI’S brand tags intact.</p>
+                        <p>• Contact our customer concierge via WhatsApp or phone to request an exchange slip.</p>
+                      </>
+                    )}
                   </div>
                 )}
               </div>
@@ -1256,7 +1376,9 @@ export const ProductDetailView: React.FC = () => {
                       </button>
                     </div>
                     {productReviews.length === 0 ? (
-                      <p className="text-xs text-stone-500 italic">No reviews yet for this specific garment.</p>
+                      <p className="text-xs text-stone-500 italic">
+                        No reviews yet for this {isHairCareProduct ? 'product' : 'specific garment'}.
+                      </p>
                     ) : (
                       <>
                         {productReviews.slice(0, 3).map((rev) => (
@@ -1306,7 +1428,7 @@ export const ProductDetailView: React.FC = () => {
             <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-8">
               <div>
                 <span className="text-xs uppercase tracking-[0.25em] text-[#B91C1C] font-semibold block mb-1">
-                  Complete The Look · {categoryDisplayName}
+                  {isHairCareProduct ? categoryDisplayName : `Complete The Look · ${categoryDisplayName}`}
                 </span>
                 <h2 className="font-serif text-2xl sm:text-3xl text-[#211C1D] font-semibold tracking-tight">
                   YOU MAY ALSO LIKE
@@ -1464,7 +1586,7 @@ export const ProductDetailView: React.FC = () => {
                   ROSHI’S Direct Share
                 </span>
                 <h3 id="share-dialog-title" className="font-serif text-xl sm:text-2xl font-semibold text-[#211C1D]">
-                  Share This Garment
+                  Share This {isHairCareProduct ? 'Product' : 'Garment'}
                 </h3>
               </div>
               <button
@@ -1545,7 +1667,7 @@ export const ProductDetailView: React.FC = () => {
                 </button>
               </div>
               <p className="text-[11px] text-stone-500">
-                Opening this link takes shoppers directly to this garment.
+                Opening this link takes shoppers directly to this {isHairCareProduct ? 'product' : 'garment'}.
               </p>
             </div>
 
@@ -1634,8 +1756,8 @@ export const ProductDetailView: React.FC = () => {
         </div>
       )}
 
-      {/* Fullscreen High-Resolution Fabric Inspection Lightbox Modal */}
-      {isFullScreenZoomOpen && (
+      {/* Fullscreen High-Resolution Fabric Inspection Lightbox Modal (Apparel only) */}
+      {!isHairCareProduct && isFullScreenZoomOpen && (
         <div
           className="fixed inset-0 z-50 bg-[#141112]/95 backdrop-blur-md flex flex-col animate-in fade-in duration-150"
           role="dialog"
