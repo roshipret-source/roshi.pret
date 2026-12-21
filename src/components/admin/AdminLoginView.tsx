@@ -242,6 +242,9 @@ export const AdminLoginView: React.FC<AdminLoginViewProps> = ({ onLoginSuccess }
                 <input
                   type="text"
                   autoComplete="username"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
                   required
                   value={identifier}
                   onChange={(e) => {
@@ -277,6 +280,9 @@ export const AdminLoginView: React.FC<AdminLoginViewProps> = ({ onLoginSuccess }
                 <input
                   type={showPassword ? 'text' : 'password'}
                   autoComplete="current-password"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
                   required
                   value={password}
                   onChange={(e) => {

@@ -149,6 +149,64 @@ function tryMirrorLocalAdminAuth(record: AdminAuthRecord): void {
   }
 }
 
+function getLocalSessionsPath(): string {
+  return path.resolve(process.cwd(), 'uploads', 'admin_sessions.json');
+}
+
+function readLocalSessionsMap(): Record<string, AdminSessionRecord> {
+  if (process.env.VERCEL === '1') return {};
+  try {
+    const filePath = getLocalSessionsPath();
+    if (!fs.existsSync(filePath)) return {};
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8')) as Record<string, AdminSessionRecord>;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const now = Date.now();
+    const valid: Record<string, AdminSessionRecord> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (v && typeof v === 'object' && typeof v.expiresAt === 'number' && v.expiresAt > now) {
+        valid[k] = v;
+      }
+    }
+    return valid;
+  } catch {
+    return {};
+  }
+}
+
+function writeLocalSessionsMap(map: Record<string, AdminSessionRecord>): void {
+  if (process.env.VERCEL === '1') return;
+  try {
+    const filePath = getLocalSessionsPath();
+    const dir = path.dirname(filePath);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    const tmpPath = `${filePath}.tmp_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+    fs.writeFileSync(tmpPath, JSON.stringify(map, null, 2), 'utf-8');
+    fs.renameSync(tmpPath, filePath);
+  } catch {
+    // Ignore read-only filesystem errors cleanly
+  }
+}
+
+function persistLocalSessionMirror(session: AdminSessionRecord): void {
+  const map = readLocalSessionsMap();
+  map[session.tokenHash] = session;
+  writeLocalSessionsMap(map);
+}
+
+function removeLocalSessionMirror(tokenHash: string): void {
+  const map = readLocalSessionsMap();
+  if (tokenHash in map) {
+    delete map[tokenHash];
+    writeLocalSessionsMap(map);
+  }
+}
+
+function clearAllLocalSessionMirrors(): void {
+  writeLocalSessionsMap({});
+}
+
 type AdminAuthLookupStatus = 'found' | 'missing' | 'unavailable';
 
 interface AdminAuthLookupResult {
@@ -337,6 +395,7 @@ async function createPersistedSession(
   };
 
   sessionCache.set(tokenHash, session);
+  persistLocalSessionMirror(session);
   if (!isFirestoreQuotaActive()) {
     try {
       const db = getDb();
@@ -361,37 +420,52 @@ async function loadPersistedSession(token: string): Promise<AdminSessionRecord |
       return cached;
     }
     sessionCache.delete(tokenHash);
+    removeLocalSessionMirror(tokenHash);
   }
 
-  if (isFirestoreQuotaActive()) return null;
-
-  try {
-    const db = getDb();
-    const snap = await getDoc(doc(db, 'admin_sessions', tokenHash));
-    if (!snap.exists()) return null;
-    const session = snap.data() as AdminSessionRecord;
-    if (!session || Date.now() > session.expiresAt) {
-      try {
-        await deleteDoc(doc(db, 'admin_sessions', tokenHash));
-      } catch {
-        // Ignore cleanup failure
+  // Try Firestore first when available so sessions work across all server instances/devices
+  if (!isFirestoreQuotaActive()) {
+    try {
+      const db = getDb();
+      const snap = await getDoc(doc(db, 'admin_sessions', tokenHash));
+      if (snap.exists()) {
+        const session = snap.data() as AdminSessionRecord;
+        if (!session || Date.now() > session.expiresAt) {
+          removeLocalSessionMirror(tokenHash);
+          try {
+            await deleteDoc(doc(db, 'admin_sessions', tokenHash));
+          } catch {
+            // Ignore cleanup failure
+          }
+          return null;
+        }
+        sessionCache.set(tokenHash, session);
+        persistLocalSessionMirror(session);
+        return session;
       }
-      return null;
+    } catch (err) {
+      if (!markFirestoreQuotaExceeded(err, 'admin session lookup')) {
+        console.warn('Firestore session lookup notice:', err);
+      }
     }
-    sessionCache.set(tokenHash, session);
-    return session;
-  } catch (err) {
-    if (!markFirestoreQuotaExceeded(err, 'admin session lookup')) {
-      console.warn('Firestore session lookup notice:', err);
-    }
-    return null;
   }
+
+  // Fallback to hashed local session mirror (survives restarts and transient Firestore cooldowns)
+  const localMap = readLocalSessionsMap();
+  const localSession = localMap[tokenHash];
+  if (localSession && Date.now() <= localSession.expiresAt) {
+    sessionCache.set(tokenHash, localSession);
+    return localSession;
+  }
+
+  return null;
 }
 
 async function revokePersistedSession(token: string): Promise<void> {
   if (!token) return;
   const tokenHash = sha256Hex(token);
   sessionCache.delete(tokenHash);
+  removeLocalSessionMirror(tokenHash);
   if (isFirestoreQuotaActive()) return;
   try {
     const db = getDb();
@@ -426,11 +500,24 @@ function getHeaderValue(req: AdminApiRequest, name: string): string {
   return typeof val === 'string' ? val : '';
 }
 
+function normalizeHost(rawHost: string): string {
+  const trimmed = rawHost.trim().toLowerCase();
+  if (!trimmed) return '';
+  return trimmed.replace(/:443$/, '').replace(/:80$/, '');
+}
+
 function isSecureRequest(req: AdminApiRequest): boolean {
   if (process.env.VERCEL === '1') return true;
+  const anyReq = req as AdminApiRequest & { secure?: boolean; protocol?: string };
+  if (anyReq.secure === true || String(anyReq.protocol || '').toLowerCase() === 'https') return true;
   const forwardedProto = getHeaderValue(req, 'x-forwarded-proto').toLowerCase();
-  if (forwardedProto.split(',')[0].trim() === 'https') return true;
+  if (forwardedProto.split(',').some((p) => p.trim() === 'https')) return true;
+  const origin = getHeaderValue(req, 'origin').toLowerCase();
+  if (origin.startsWith('https://')) return true;
+  const referer = getHeaderValue(req, 'referer').toLowerCase();
+  if (referer.startsWith('https://')) return true;
   if ((req.socket as { encrypted?: boolean } | undefined)?.encrypted) return true;
+  if (String(process.env.APP_URL || '').toLowerCase().startsWith('https://')) return true;
   return false;
 }
 
@@ -441,42 +528,64 @@ function buildSessionCookie(token: string, maxAgeSeconds: number, secure: boolea
   return `${SESSION_COOKIE_NAME}=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAgeSeconds}`;
 }
 
-function buildClearSessionCookie(secure: boolean): string {
+function buildClearSessionCookie(secure: boolean): string[] {
+  const cookies: string[] = [
+    `${SESSION_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0`,
+  ];
   if (secure) {
-    return `${SESSION_COOKIE_NAME}=; HttpOnly; Secure; SameSite=None; Partitioned; Path=/; Max-Age=0`;
+    cookies.push(`${SESSION_COOKIE_NAME}=; HttpOnly; Secure; SameSite=None; Partitioned; Path=/; Max-Age=0`);
+    cookies.push(`${SESSION_COOKIE_NAME}=; HttpOnly; Secure; SameSite=None; Path=/; Max-Age=0`);
   }
-  return `${SESSION_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0`;
+  return cookies;
 }
 
-function parseCookies(cookieHeader: string): Record<string, string> {
-  const result: Record<string, string> = {};
-  if (!cookieHeader) return result;
+function extractCookieValues(cookieHeader: string, targetName: string): string[] {
+  const values: string[] = [];
+  if (!cookieHeader) return values;
   for (const part of cookieHeader.split(';')) {
     const eqIndex = part.indexOf('=');
     if (eqIndex <= 0) continue;
     const key = part.slice(0, eqIndex).trim();
-    const value = part.slice(eqIndex + 1).trim();
-    if (key) result[key] = decodeURIComponent(value);
+    if (key !== targetName) continue;
+    const rawValue = part.slice(eqIndex + 1).trim();
+    if (!rawValue) continue;
+    try {
+      const decoded = decodeURIComponent(rawValue).trim();
+      if (decoded) values.push(decoded);
+    } catch {
+      values.push(rawValue);
+    }
   }
-  return result;
+  return values;
 }
 
-function extractSessionToken(req: AdminApiRequest): string {
+function extractSessionTokens(req: AdminApiRequest): string[] {
+  const tokens: string[] = [];
+  const seen = new Set<string>();
+  const pushUnique = (val: string) => {
+    const clean = val.trim();
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      tokens.push(clean);
+    }
+  };
+
   const authHeader = getHeaderValue(req, 'authorization');
   if (authHeader.startsWith('Bearer ')) {
-    const bearer = authHeader.slice(7).trim();
-    if (bearer) return bearer;
+    pushUnique(authHeader.slice(7));
   }
 
-  const customHeader = getHeaderValue(req, 'x-admin-token').trim();
-  if (customHeader) return customHeader;
-
-  const cookies = parseCookies(getHeaderValue(req, 'cookie'));
-  if (cookies[SESSION_COOKIE_NAME]) {
-    return cookies[SESSION_COOKIE_NAME].trim();
+  const customHeader = getHeaderValue(req, 'x-admin-token');
+  if (customHeader) {
+    pushUnique(customHeader);
   }
 
-  return '';
+  const cookieValues = extractCookieValues(getHeaderValue(req, 'cookie'), SESSION_COOKIE_NAME);
+  for (const val of cookieValues) {
+    pushUnique(val);
+  }
+
+  return tokens;
 }
 
 function getClientIp(req: AdminApiRequest): string {
@@ -485,15 +594,68 @@ function getClientIp(req: AdminApiRequest): string {
   return req.ip || req.socket?.remoteAddress || 'unknown';
 }
 
+function collectAllowedHosts(req: AdminApiRequest): string[] {
+  const hosts = new Set<string>();
+  const addHost = (candidate: string | undefined) => {
+    if (!candidate) return;
+    const trimmed = candidate.trim();
+    if (!trimmed) return;
+    try {
+      if (trimmed.includes('://')) {
+        hosts.add(normalizeHost(new URL(trimmed).host));
+        return;
+      }
+    } catch {
+      // Fall through to raw host normalization
+    }
+    hosts.add(normalizeHost(trimmed));
+  };
+
+  const forwardedHost = getHeaderValue(req, 'x-forwarded-host');
+  if (forwardedHost) {
+    for (const part of forwardedHost.split(',')) {
+      addHost(part);
+    }
+  }
+  addHost(getHeaderValue(req, 'host'));
+  addHost(process.env.APP_URL);
+  addHost(process.env.VERCEL_URL);
+  addHost(process.env.VERCEL_PROJECT_PRODUCTION_URL);
+
+  return Array.from(hosts).filter(Boolean);
+}
+
 function isSameOriginPostAllowed(req: AdminApiRequest): boolean {
   const origin = getHeaderValue(req, 'origin').trim();
   if (!origin) return true;
 
+  const secFetchSite = getHeaderValue(req, 'sec-fetch-site').trim().toLowerCase();
+  if (secFetchSite === 'same-origin' || secFetchSite === 'same-site') {
+    return true;
+  }
+
   try {
-    const originHost = new URL(origin).host.toLowerCase();
-    const forwardedHost = getHeaderValue(req, 'x-forwarded-host').split(',')[0].trim().toLowerCase();
-    const host = getHeaderValue(req, 'host').trim().toLowerCase();
-    if (originHost === host || (forwardedHost && originHost === forwardedHost)) {
+    const originHost = normalizeHost(new URL(origin).host);
+    const allowedHosts = collectAllowedHosts(req);
+    if (allowedHosts.includes(originHost)) {
+      return true;
+    }
+
+    // Allow paired AI Studio preview/shared Run.app origins for this exact applet
+    // (e.g., ais-dev-<id>.<region>.run.app and ais-pre-<id>.<region>.run.app)
+    for (const allowed of allowedHosts) {
+      const originMatch = originHost.match(/^ais-(?:dev|pre)-(.+\.run\.app)$/);
+      const allowedMatch = allowed.match(/^ais-(?:dev|pre)-(.+\.run\.app)$/);
+      if (originMatch && allowedMatch && originMatch[1] === allowedMatch[1]) {
+        return true;
+      }
+    }
+
+    // Custom X-Requested-With header cannot be sent cross-origin without an explicit CORS allow,
+    // which we never emit for admin endpoints. Allow reverse-proxy host rewrites when present
+    // and the browser did not flag a true cross-site request.
+    const xRequestedWith = getHeaderValue(req, 'x-requested-with').trim().toLowerCase();
+    if (xRequestedWith === 'xmlhttprequest' && secFetchSite !== 'cross-site') {
       return true;
     }
   } catch {
@@ -576,7 +738,7 @@ function sendJson(
   res: ServerResponse,
   statusCode: number,
   payload: Record<string, unknown>,
-  cookieHeader?: string
+  cookieHeader?: string | string[]
 ): void {
   res.statusCode = statusCode;
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -934,8 +1096,10 @@ export async function handleAdminAuthAction(
         return;
       }
 
+      const cleanId = identifier.trim().toLowerCase();
       const clientIp = getClientIp(req);
-      const attemptInfo = loginAttemptTracker.get(clientIp);
+      const attemptKey = `${clientIp}:${cleanId}`;
+      const attemptInfo = loginAttemptTracker.get(attemptKey);
       if (attemptInfo && attemptInfo.lockUntil > Date.now()) {
         const waitSeconds = Math.ceil((attemptInfo.lockUntil - Date.now()) / 1000);
         sendJson(res, 429, {
@@ -945,7 +1109,6 @@ export async function handleAdminAuthAction(
         return;
       }
 
-      const cleanId = identifier.trim().toLowerCase();
       let activeAdmin = admin;
       const checkMatch = (candidate: AdminAuthRecord) => {
         const emailMatches = isAuthorizedAdminEmail(candidate, cleanId);
@@ -969,7 +1132,7 @@ export async function handleAdminAuthAction(
       if (!credentialsValid) {
         const count = (attemptInfo?.count || 0) + 1;
         const lockUntil = count >= LOGIN_MAX_ATTEMPTS ? Date.now() + LOGIN_LOCK_MS : 0;
-        loginAttemptTracker.set(clientIp, { count: count >= LOGIN_MAX_ATTEMPTS ? 0 : count, lockUntil });
+        loginAttemptTracker.set(attemptKey, { count: count >= LOGIN_MAX_ATTEMPTS ? 0 : count, lockUntil });
 
         sendJson(res, 401, {
           success: false,
@@ -978,7 +1141,7 @@ export async function handleAdminAuthAction(
         return;
       }
 
-      loginAttemptTracker.delete(clientIp);
+      loginAttemptTracker.delete(attemptKey);
 
       const { token, maxAgeSeconds } = await createPersistedSession(activeAdmin, rememberMe);
 
@@ -1004,8 +1167,8 @@ export async function handleAdminAuthAction(
     // 6. GET /api/admin/session
     // -------------------------------------------------------------
     if (action === 'session' && method === 'GET') {
-      const token = extractSessionToken(req);
-      if (!token) {
+      const candidateTokens = extractSessionTokens(req);
+      if (candidateTokens.length === 0) {
         sendJson(res, 401, {
           authenticated: false,
           error: 'No active administrative session found.',
@@ -1013,7 +1176,17 @@ export async function handleAdminAuthAction(
         return;
       }
 
-      const session = await loadPersistedSession(token);
+      let activeToken = '';
+      let session: AdminSessionRecord | null = null;
+      for (const candidate of candidateTokens) {
+        const loaded = await loadPersistedSession(candidate);
+        if (loaded) {
+          activeToken = candidate;
+          session = loaded;
+          break;
+        }
+      }
+
       if (!session) {
         sendJson(
           res,
@@ -1029,7 +1202,7 @@ export async function handleAdminAuthAction(
 
       const authState = await resolveAdminAuthState();
       if (authState.status === 'missing') {
-        await revokePersistedSession(token);
+        await revokePersistedSession(activeToken);
         sendJson(
           res,
           401,
@@ -1048,7 +1221,7 @@ export async function handleAdminAuthAction(
       if (admin?.passwordUpdatedAt) {
         const passwordChangedAt = new Date(admin.passwordUpdatedAt).getTime();
         if (!Number.isNaN(passwordChangedAt) && session.createdAt < passwordChangedAt) {
-          await revokePersistedSession(token);
+          await revokePersistedSession(activeToken);
           sendJson(
             res,
             401,
@@ -1078,8 +1251,8 @@ export async function handleAdminAuthAction(
     // 7. POST /api/admin/logout
     // -------------------------------------------------------------
     if (action === 'logout' && method === 'POST') {
-      const token = extractSessionToken(req);
-      if (token) {
+      const candidateTokens = extractSessionTokens(req);
+      for (const token of candidateTokens) {
         await revokePersistedSession(token);
       }
 
@@ -1343,8 +1516,9 @@ export async function handleAdminAuthAction(
         }
       }
 
-      // Clear local session cache; passwordUpdatedAt revokes all prior Firestore sessions globally
+      // Clear local session cache and mirrored sessions; passwordUpdatedAt revokes all prior Firestore sessions globally
       sessionCache.clear();
+      clearAllLocalSessionMirrors();
       resetAttemptTracker.delete(clientIp);
 
       sendJson(
@@ -1377,8 +1551,8 @@ export async function verifyAdminSessionFromRequest(
   req: AdminApiRequest
 ): Promise<AdminSessionRecord | null> {
   try {
-    const token = extractSessionToken(req);
-    if (!token) return null;
+    const candidateTokens = extractSessionTokens(req);
+    if (candidateTokens.length === 0) return null;
 
     const method = (req.method || 'GET').toUpperCase();
     const hasBearer = getHeaderValue(req, 'authorization').startsWith('Bearer ') || Boolean(getHeaderValue(req, 'x-admin-token').trim());
@@ -1386,7 +1560,14 @@ export async function verifyAdminSessionFromRequest(
       return null;
     }
 
-    const session = await loadPersistedSession(token);
+    let session: AdminSessionRecord | null = null;
+    for (const token of candidateTokens) {
+      const loaded = await loadPersistedSession(token);
+      if (loaded) {
+        session = loaded;
+        break;
+      }
+    }
     if (!session) return null;
 
     // Verify session was not invalidated by a subsequent password change

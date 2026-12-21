@@ -109,6 +109,7 @@ export const AdminAuthProvider: React.FC<{ children: ReactNode }> = ({ children 
         method: 'GET',
         credentials: 'include',
         cache: 'no-store',
+        headers: buildAuthHeaders(false),
       });
       const data = await safeParseJson(res);
       if (res.ok && data) {
@@ -130,31 +131,36 @@ export const AdminAuthProvider: React.FC<{ children: ReactNode }> = ({ children 
   const verifySession = useCallback(async () => {
     clearLegacyBrowserTokens();
     try {
-      // 1. Check if setup is completed first
-      const statusRes = await fetch('/api/admin/setup-status', {
-        method: 'GET',
-        credentials: 'include',
-        cache: 'no-store',
-      });
-      const statusData = await safeParseJson(statusRes);
-      if (statusRes.ok && statusData) {
-        const shouldShowSetup = statusData.setupCompleted === false && !statusData.verificationUnavailable;
-        setIsSetupCompleted(!shouldShowSetup);
-        setRequiresEmailVerification(shouldShowSetup && Boolean(statusData.requiresVerification));
-        if (statusData.pendingEmail) setPendingEmail(statusData.pendingEmail);
-        if (statusData.pendingUsername) setPendingUsername(statusData.pendingUsername);
+      // 1. Check if setup is completed first (non-blocking if check briefly fails)
+      try {
+        const statusRes = await fetch('/api/admin/setup-status', {
+          method: 'GET',
+          credentials: 'include',
+          cache: 'no-store',
+          headers: buildAuthHeaders(false),
+        });
+        const statusData = await safeParseJson(statusRes);
+        if (statusRes.ok && statusData) {
+          const shouldShowSetup = statusData.setupCompleted === false && !statusData.verificationUnavailable;
+          setIsSetupCompleted(!shouldShowSetup);
+          setRequiresEmailVerification(shouldShowSetup && Boolean(statusData.requiresVerification));
+          if (statusData.pendingEmail) setPendingEmail(statusData.pendingEmail);
+          if (statusData.pendingUsername) setPendingUsername(statusData.pendingUsername);
 
-        if (statusData.verificationUnavailable && statusData.message) {
-          setAuthError(String(statusData.message));
-        }
+          if (statusData.verificationUnavailable && statusData.message) {
+            setAuthError(String(statusData.message));
+          }
 
-        if (shouldShowSetup) {
-          inMemoryTokenRef.current = null;
-          setIsAdminAuthenticated(false);
-          setAdminUser(null);
-          setIsAuthLoading(false);
-          return;
+          if (shouldShowSetup) {
+            inMemoryTokenRef.current = null;
+            setIsAdminAuthenticated(false);
+            setAdminUser(null);
+            setIsAuthLoading(false);
+            return;
+          }
         }
+      } catch (statusErr) {
+        console.warn('Setup status check notice:', statusErr);
       }
 
       // 2. Verify active HttpOnly cookie or in-memory session with server
@@ -173,14 +179,13 @@ export const AdminAuthProvider: React.FC<{ children: ReactNode }> = ({ children 
         return;
       }
 
-      inMemoryTokenRef.current = null;
-      setIsAdminAuthenticated(false);
-      setAdminUser(null);
+      if (response.status === 401 || response.status === 403) {
+        inMemoryTokenRef.current = null;
+        setIsAdminAuthenticated(false);
+        setAdminUser(null);
+      }
     } catch (err) {
       console.warn('Admin session validation notice:', err);
-      inMemoryTokenRef.current = null;
-      setIsAdminAuthenticated(false);
-      setAdminUser(null);
     } finally {
       setIsAuthLoading(false);
     }
