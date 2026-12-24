@@ -58,6 +58,26 @@ async function safeParseJson(res: Response): Promise<Record<string, any> | null>
   }
 }
 
+function describeNonJsonAuthError(res: Response, serviceLabel = 'admin authentication'): string {
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  if (res.status === 404) {
+    return `The ${serviceLabel} endpoint was not found on this server (HTTP 404). Please redeploy the latest version and try again.`;
+  }
+  if (res.status === 403) {
+    return `The ${serviceLabel} request was blocked by the server security policy (HTTP 403). Please open the site directly on its official HTTPS link and retry.`;
+  }
+  if (res.status === 504) {
+    return `The ${serviceLabel} server timed out (HTTP 504). Please try again in a moment.`;
+  }
+  if (res.status >= 500) {
+    return `The ${serviceLabel} server returned an error (HTTP ${res.status}). Please redeploy the latest update or check server logs.`;
+  }
+  if (contentType.includes('text/html') && res.status >= 200 && res.status < 300) {
+    return `The ${serviceLabel} API route is not active on this host (received the webpage instead of API JSON). Please redeploy with the backend API enabled.`;
+  }
+  return `Unexpected response from the ${serviceLabel} service (HTTP ${res.status}). Please try again.`;
+}
+
 function clearLegacyBrowserTokens(): void {
   if (typeof window === 'undefined') return;
   try {
@@ -317,20 +337,20 @@ export const AdminAuthProvider: React.FC<{ children: ReactNode }> = ({ children 
   ): Promise<{ success: boolean; error?: string }> => {
     setAuthError(null);
     clearLegacyBrowserTokens();
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 20000);
     try {
       const res = await fetch('/api/admin/login', {
         method: 'POST',
         credentials: 'include',
         headers: buildAuthHeaders(true),
         body: JSON.stringify({ identifier, password, rememberMe }),
+        signal: controller.signal,
       });
 
       const data = await safeParseJson(res);
       if (!data) {
-        const errorMsg =
-          res.status === 404
-            ? 'Admin authentication endpoint was not found on the server. Please deploy the latest update and retry.'
-            : 'Unable to reach the admin authentication service. Please check your connection and try again.';
+        const errorMsg = describeNonJsonAuthError(res, 'admin authentication');
         setAuthError(errorMsg);
         return { success: false, error: errorMsg };
       }
@@ -350,9 +370,14 @@ export const AdminAuthProvider: React.FC<{ children: ReactNode }> = ({ children 
       setAuthError(null);
       return { success: true };
     } catch (err: any) {
-      const errorMsg = err?.message || 'Network error while attempting to sign in.';
+      const errorMsg =
+        err?.name === 'AbortError'
+          ? 'Sign-in request timed out. Please check your internet connection and try again.'
+          : 'Could not reach the admin authentication server. Please check your internet connection and try again.';
       setAuthError(errorMsg);
       return { success: false, error: errorMsg };
+    } finally {
+      window.clearTimeout(timeoutId);
     }
   };
 
@@ -390,7 +415,7 @@ export const AdminAuthProvider: React.FC<{ children: ReactNode }> = ({ children 
 
       const data = await safeParseJson(res);
       if (!data) {
-        return { success: false, error: 'Unable to reach the password recovery service. Please try again.' };
+        return { success: false, error: describeNonJsonAuthError(res, 'password recovery') };
       }
       if (!res.ok || !data.success) {
         return { success: false, error: data.error || 'Failed to request password recovery code.' };
@@ -424,7 +449,7 @@ export const AdminAuthProvider: React.FC<{ children: ReactNode }> = ({ children 
 
       const data = await safeParseJson(res);
       if (!data) {
-        return { success: false, error: 'Unable to reach the password recovery service. Please try again.' };
+        return { success: false, error: describeNonJsonAuthError(res, 'password recovery') };
       }
       if (!res.ok || !data.success) {
         return { success: false, error: data.error || 'Failed to update administrative password.' };

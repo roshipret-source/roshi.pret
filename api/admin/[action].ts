@@ -1,20 +1,162 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { initializeApp, getApps, type FirebaseApp } from 'firebase/app';
 import {
+  getFirestore,
   doc,
   getDoc,
   setDoc,
   deleteDoc,
+  setLogLevel,
   type Firestore,
 } from 'firebase/firestore';
-import {
-  getFirestoreDb,
-  isFirestoreQuotaActive,
-  isFirestoreQuotaError,
-  markFirestoreQuotaExceeded,
-} from '../../src/services/firebaseStoreService';
+
+interface FirebaseRuntimeConfig {
+  projectId: string;
+  appId: string;
+  apiKey: string;
+  authDomain: string;
+  firestoreDatabaseId?: string;
+  storageBucket?: string;
+  messagingSenderId?: string;
+}
+
+const FIRESTORE_QUOTA_COOLDOWN_MS = 15 * 60 * 1000;
+const FIRESTORE_OP_TIMEOUT_MS = 8000;
+
+let authFirebaseApp: FirebaseApp | null = null;
+let authFirestoreDb: Firestore | null = null;
+let authQuotaCooldownUntil = 0;
+let lastAuthQuotaWarningAt = 0;
+
+function isReadOnlyServerless(): boolean {
+  return (
+    process.env.VERCEL === '1' ||
+    Boolean(process.env.AWS_LAMBDA_FUNCTION_NAME) ||
+    Boolean(process.env.NETLIFY)
+  );
+}
+
+function loadFirebaseRuntimeConfig(): FirebaseRuntimeConfig {
+  let fileConfig: Partial<FirebaseRuntimeConfig> = {};
+  const candidatePaths: string[] = [
+    path.resolve(process.cwd(), 'firebase-applet-config.json'),
+    path.resolve(process.cwd(), '..', 'firebase-applet-config.json'),
+  ];
+  try {
+    const currentDir = path.dirname(fileURLToPath(import.meta.url));
+    candidatePaths.push(
+      path.resolve(currentDir, '..', '..', 'firebase-applet-config.json'),
+      path.resolve(currentDir, '..', 'firebase-applet-config.json')
+    );
+  } catch {
+    // Ignore import.meta.url resolution issues in unusual runtimes
+  }
+
+  for (const cfgPath of candidatePaths) {
+    try {
+      if (fs.existsSync(cfgPath)) {
+        const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf-8')) as Partial<FirebaseRuntimeConfig>;
+        if (parsed && typeof parsed === 'object' && parsed.projectId && parsed.apiKey) {
+          fileConfig = parsed;
+          break;
+        }
+      }
+    } catch {
+      // Try next candidate path
+    }
+  }
+
+  const projectId = process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID || fileConfig.projectId || '';
+  const apiKey = process.env.FIREBASE_API_KEY || process.env.VITE_FIREBASE_API_KEY || fileConfig.apiKey || '';
+  const appId = process.env.FIREBASE_APP_ID || process.env.VITE_FIREBASE_APP_ID || fileConfig.appId || '';
+  const authDomain = process.env.FIREBASE_AUTH_DOMAIN || process.env.VITE_FIREBASE_AUTH_DOMAIN || fileConfig.authDomain || '';
+  const firestoreDatabaseId =
+    process.env.FIREBASE_FIRESTORE_DATABASE_ID ||
+    process.env.FIREBASE_DATABASE_ID ||
+    process.env.VITE_FIREBASE_FIRESTORE_DATABASE_ID ||
+    fileConfig.firestoreDatabaseId ||
+    '';
+
+  if (!projectId || !apiKey || !appId) {
+    throw new Error('Firebase configuration is missing (firebase-applet-config.json or FIREBASE_* environment variables).');
+  }
+
+  return {
+    projectId,
+    apiKey,
+    appId,
+    authDomain,
+    firestoreDatabaseId: firestoreDatabaseId || undefined,
+    storageBucket: process.env.FIREBASE_STORAGE_BUCKET || fileConfig.storageBucket,
+    messagingSenderId: process.env.FIREBASE_MESSAGING_SENDER_ID || fileConfig.messagingSenderId,
+  };
+}
+
+function getFirestoreDb(): Firestore {
+  if (authFirestoreDb) return authFirestoreDb;
+  const config = loadFirebaseRuntimeConfig();
+  if (!authFirebaseApp) {
+    const existing = getApps();
+    authFirebaseApp = existing.length > 0 ? existing[0] : initializeApp(config);
+  }
+  if (typeof window === 'undefined') {
+    setLogLevel('error');
+  }
+  authFirestoreDb = config.firestoreDatabaseId
+    ? getFirestore(authFirebaseApp, config.firestoreDatabaseId)
+    : getFirestore(authFirebaseApp);
+  return authFirestoreDb;
+}
+
+function isFirestoreQuotaError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') {
+    const str = String(err || '').toLowerCase();
+    return str.includes('quota limit exceeded') || str.includes('quota exceeded') || str.includes('resource-exhausted');
+  }
+  const anyErr = err as { code?: string; message?: string };
+  const code = String(anyErr.code || '').toLowerCase();
+  const msg = String(anyErr.message || err || '').toLowerCase();
+  return (
+    code === 'resource-exhausted' ||
+    msg.includes('quota limit exceeded') ||
+    msg.includes('quota exceeded') ||
+    msg.includes('free daily read units') ||
+    msg.includes('free daily write units')
+  );
+}
+
+function isFirestoreQuotaActive(): boolean {
+  return Date.now() < authQuotaCooldownUntil;
+}
+
+function markFirestoreQuotaExceeded(err: unknown, context: string): boolean {
+  if (!isFirestoreQuotaError(err)) return false;
+  const now = Date.now();
+  authQuotaCooldownUntil = now + FIRESTORE_QUOTA_COOLDOWN_MS;
+  if (now - lastAuthQuotaWarningAt > 60_000) {
+    lastAuthQuotaWarningAt = now;
+    console.warn(`Firestore daily quota exceeded during ${context}; pausing auth DB requests briefly.`);
+  }
+  return true;
+}
+
+async function withAuthTimeout<T>(promise: Promise<T>, label: string, ms = FIRESTORE_OP_TIMEOUT_MS): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} timed out`)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 
 interface AdminAuthRecord {
   username: string;
@@ -133,8 +275,7 @@ function tryReadLocalAdminAuth(): AdminAuthRecord | null {
 }
 
 function tryMirrorLocalAdminAuth(record: AdminAuthRecord): void {
-  // Skip disk writes on Vercel / read-only serverless runtimes
-  if (process.env.VERCEL === '1') return;
+  if (isReadOnlyServerless()) return;
   try {
     const filePath = getLocalAdminAuthPath();
     const dir = path.dirname(filePath);
@@ -154,7 +295,7 @@ function getLocalSessionsPath(): string {
 }
 
 function readLocalSessionsMap(): Record<string, AdminSessionRecord> {
-  if (process.env.VERCEL === '1') return {};
+  if (isReadOnlyServerless()) return {};
   try {
     const filePath = getLocalSessionsPath();
     if (!fs.existsSync(filePath)) return {};
@@ -174,7 +315,7 @@ function readLocalSessionsMap(): Record<string, AdminSessionRecord> {
 }
 
 function writeLocalSessionsMap(map: Record<string, AdminSessionRecord>): void {
-  if (process.env.VERCEL === '1') return;
+  if (isReadOnlyServerless()) return;
   try {
     const filePath = getLocalSessionsPath();
     const dir = path.dirname(filePath);
@@ -245,7 +386,7 @@ async function resolveAdminAuthState(forceRefresh = false): Promise<AdminAuthLoo
   if (!quotaExceeded) {
     try {
       const db = getDb();
-      const snap = await getDoc(doc(db, 'system', 'admin_auth'));
+      const snap = await withAuthTimeout(getDoc(doc(db, 'system', 'admin_auth')), 'admin_auth read');
       if (snap.exists()) {
         const data = snap.data() as AdminAuthRecord;
         if (data && data.passwordHash && data.salt && !data.deleted) {
@@ -314,7 +455,10 @@ async function persistConfirmedAdminAuth(record: AdminAuthRecord): Promise<void>
     throw new Error('QUOTA_EXCEEDED_WRITE');
   }
   const db = getDb();
-  await setDoc(doc(db, 'system', 'admin_auth'), cleanRecord, { merge: true });
+  await withAuthTimeout(
+    setDoc(doc(db, 'system', 'admin_auth'), cleanRecord, { merge: true }),
+    'admin_auth write'
+  );
 
   lastConfirmedMissingAt = 0;
   cachedConfirmedAdminAuth = { data: cleanRecord, expiresAt: Date.now() + ADMIN_AUTH_CACHE_TTL_MS };
@@ -399,7 +543,7 @@ async function createPersistedSession(
   if (!isFirestoreQuotaActive()) {
     try {
       const db = getDb();
-      await setDoc(doc(db, 'admin_sessions', tokenHash), session);
+      await withAuthTimeout(setDoc(doc(db, 'admin_sessions', tokenHash), session), 'create admin session');
     } catch (err) {
       if (!markFirestoreQuotaExceeded(err, 'create admin session')) {
         console.warn('Firestore session write notice:', err);
@@ -427,13 +571,13 @@ async function loadPersistedSession(token: string): Promise<AdminSessionRecord |
   if (!isFirestoreQuotaActive()) {
     try {
       const db = getDb();
-      const snap = await getDoc(doc(db, 'admin_sessions', tokenHash));
+      const snap = await withAuthTimeout(getDoc(doc(db, 'admin_sessions', tokenHash)), 'admin session lookup');
       if (snap.exists()) {
         const session = snap.data() as AdminSessionRecord;
         if (!session || Date.now() > session.expiresAt) {
           removeLocalSessionMirror(tokenHash);
           try {
-            await deleteDoc(doc(db, 'admin_sessions', tokenHash));
+            await withAuthTimeout(deleteDoc(doc(db, 'admin_sessions', tokenHash)), 'delete expired session');
           } catch {
             // Ignore cleanup failure
           }
@@ -469,7 +613,7 @@ async function revokePersistedSession(token: string): Promise<void> {
   if (isFirestoreQuotaActive()) return;
   try {
     const db = getDb();
-    await deleteDoc(doc(db, 'admin_sessions', tokenHash));
+    await withAuthTimeout(deleteDoc(doc(db, 'admin_sessions', tokenHash)), 'revoke admin session');
   } catch (err) {
     markFirestoreQuotaExceeded(err, 'revoke admin session');
   }
