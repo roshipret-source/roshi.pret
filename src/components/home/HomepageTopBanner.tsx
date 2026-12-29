@@ -10,8 +10,34 @@ import {
 import { HomepageTopBanner as HomepageTopBannerType } from '../../types';
 import { getResponsiveImageProps } from '../../utils/responsiveImages';
 
+const LOGO_INTRO_SLIDE_ID = '__roshis_logo_intro__';
+const DEFAULT_ROSHIS_LOGO =
+  '/uploads/1792342826329_5is5o_WhatsApp_Image_2026-09-30_at_8.jpeg';
+
+const LOGO_INTRO_SLIDE: HomepageTopBannerType = {
+  id: LOGO_INTRO_SLIDE_ID,
+  order: 0,
+  enabled: true,
+  badgeText: '',
+  title: 'ROSHI’S',
+  description: '',
+  offerHighlight: '',
+  buttonText: '',
+  buttonLink: '',
+  imageUrl: '',
+  showText: false,
+  showButton: false,
+};
+
 export const HomepageTopBanner: React.FC = () => {
   const { homepageTopBanners, storeSettings, navigate } = useStore();
+  const [logoImgFailed, setLogoImgFailed] = useState(false);
+
+  const brandLogoUrl = storeSettings?.customBrandLogoUrl || DEFAULT_ROSHIS_LOGO;
+
+  useEffect(() => {
+    setLogoImgFailed(false);
+  }, [brandLogoUrl]);
 
   // Filter active banners considering enabled flag and optional scheduling dates
   const activeBanners = useMemo(() => {
@@ -44,47 +70,53 @@ export const HomepageTopBanner: React.FC = () => {
       .sort((a, b) => (a.order || 0) - (b.order || 0));
   }, [homepageTopBanners]);
 
-  // Fallback slides in case none are active
+  // Insert the official Roshi's logo card as the first slide, keeping all existing promo slides in original order
   const baseSlides: HomepageTopBannerType[] = useMemo(() => {
-    if (activeBanners.length > 0) return activeBanners;
-    if (homepageTopBanners.length > 0) return homepageTopBanners;
-    return [
-      {
-        id: 'default-01',
-        order: 1,
-        enabled: true,
-        badgeText: 'NEW DROP 2026',
-        title: 'ROSHI’S READY TO WEAR',
-        description: 'Explore contemporary luxury pret silhouettes and festive ensembles.',
-        offerHighlight: 'FLAT 25% OFF',
-        buttonText: 'SHOP THE COLLECTION',
-        buttonLink: 'shop',
-        imageUrl:
-          'https://images.unsplash.com/photo-1490481651871-ab68de25d43d?auto=format&fit=crop&w=1200&q=80',
-      },
-    ];
+    const promoSlides: HomepageTopBannerType[] =
+      activeBanners.length > 0
+        ? activeBanners
+        : homepageTopBanners.length > 0
+        ? homepageTopBanners
+        : [
+            {
+              id: 'default-01',
+              order: 1,
+              enabled: true,
+              badgeText: 'NEW DROP 2026',
+              title: 'ROSHI’S READY TO WEAR',
+              description: 'Explore contemporary luxury pret silhouettes and festive ensembles.',
+              offerHighlight: 'FLAT 25% OFF',
+              buttonText: 'SHOP THE COLLECTION',
+              buttonLink: 'shop',
+              imageUrl:
+                'https://images.unsplash.com/photo-1490481651871-ab68de25d43d?auto=format&fit=crop&w=1200&q=80',
+            },
+          ];
+
+    return [LOGO_INTRO_SLIDE, ...promoSlides];
   }, [activeBanners, homepageTopBanners]);
 
-  // Support Display Order: Admin Order vs Random (while ensuring all active ads are shown without skipping)
+  // Support Display Order: Admin Order vs Random (while ensuring the logo card always plays first and all active ads show without skipping)
   const isRandomOrder = storeSettings.heroSliderDisplayOrder === 'random';
 
   // Shuffled playlist tracking so random cycles through ALL slides before repeating
   const [randomPlaylist, setRandomPlaylist] = useState<number[]>([]);
   const [playlistStep, setPlaylistStep] = useState(0);
 
-  // Generate a non-repeating cycle of all slide indices
+  // Generate a non-repeating cycle of all slide indices with the logo intro card anchored first
   const generateNewShuffle = (length: number, lastIdx?: number) => {
-    const indices = Array.from({ length }, (_, i) => i);
-    // Fisher-Yates shuffle
-    for (let i = indices.length - 1; i > 0; i--) {
+    if (length <= 1) return [0];
+    const promoIndices = Array.from({ length: length - 1 }, (_, i) => i + 1);
+    // Fisher-Yates shuffle on promo slides only
+    for (let i = promoIndices.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1));
-      [indices[i], indices[j]] = [indices[j], indices[i]];
+      [promoIndices[i], promoIndices[j]] = [promoIndices[j], promoIndices[i]];
     }
-    // Prevent the first item of the new cycle from being the same as the last item of previous cycle
-    if (length > 1 && lastIdx !== undefined && indices[0] === lastIdx) {
-      [indices[0], indices[1]] = [indices[1], indices[0]];
+    // Prevent the first promo slide of the new cycle from repeating the last shown promo slide
+    if (promoIndices.length > 1 && lastIdx !== undefined && promoIndices[0] === lastIdx) {
+      [promoIndices[0], promoIndices[1]] = [promoIndices[1], promoIndices[0]];
     }
-    return indices;
+    return [0, ...promoIndices];
   };
 
   useEffect(() => {
@@ -278,24 +310,59 @@ export const HomepageTopBanner: React.FC = () => {
   };
 
   const currentSlide = baseSlides[activeSlideIndex] || baseSlides[0];
+  const isLogoSlideActive = currentSlide.id === LOGO_INTRO_SLIDE_ID;
 
   return (
     <>
       {/* ========================================================================= */}
       {/* 1. MOBILE HOMEPAGE OPENING: FULL-SCREEN AUTO-SLIDING ADVERTISEMENT HERO   */}
       {/* Replaces ONLY the promotional section on mobile homepage                  */}
-      {/* Automatically plays all 7-8+ uploaded advertisements one after another    */}
+      {/* Automatically plays the Roshi's Logo intro card, then all active ads      */}
       {/* ========================================================================= */}
       <section
         aria-label="Mobile Advertisement Hero Slider"
         onTouchStart={handleTouchStart}
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
-        className="block md:hidden relative w-full h-[85vh] min-h-[560px] max-h-[820px] bg-[#1B1516] text-[#FCFAF7] overflow-hidden select-none border-b border-[#211C1D]/10"
+        className={`block md:hidden relative w-full h-[85vh] min-h-[560px] max-h-[820px] overflow-hidden select-none border-b border-[#211C1D]/10 transition-colors duration-700 ${
+          isLogoSlideActive ? 'bg-[#F5EFE6] text-[#211C1D]' : 'bg-[#1B1516] text-[#FCFAF7]'
+        }`}
       >
-        {/* All Active Advertisement Slides (1 to 8+) */}
+        {/* Slide 0: Official Roshi's Logo Intro Card + All Active Advertisement Slides */}
         {baseSlides.map((slide, idx) => {
           const isActive = idx === activeSlideIndex;
+          const isLogoSlide = slide.id === LOGO_INTRO_SLIDE_ID;
+
+          if (isLogoSlide) {
+            return (
+              <div
+                key={slide.id}
+                className={`absolute inset-0 w-full h-full bg-[#F5EFE6] flex items-center justify-center p-8 transition-all duration-700 ease-in-out ${
+                  isActive
+                    ? 'opacity-100 scale-100 z-10 pointer-events-auto'
+                    : 'opacity-0 scale-105 z-0 pointer-events-none'
+                }`}
+              >
+                <div className="absolute top-0 inset-x-0 h-[2px] bg-gradient-to-r from-transparent via-[#C9AA72] to-transparent opacity-80" />
+                {!logoImgFailed ? (
+                  <img
+                    src={brandLogoUrl}
+                    alt="ROSHI’S"
+                    loading="eager"
+                    decoding="async"
+                    fetchPriority="high"
+                    onError={() => setLogoImgFailed(true)}
+                    className="w-[68vw] max-w-[300px] h-auto object-contain mix-blend-multiply"
+                  />
+                ) : (
+                  <span className="font-serif font-bold tracking-[0.08em] text-[#211C1D] text-4xl">
+                    ROSHI’S
+                  </span>
+                )}
+              </div>
+            );
+          }
+
           return (
             <div
               key={slide.id || idx}
@@ -438,7 +505,11 @@ export const HomepageTopBanner: React.FC = () => {
             <button
               type="button"
               onClick={prevSlide}
-              className="absolute left-3 top-1/2 -translate-y-1/2 z-30 p-2.5 rounded-full bg-black/45 hover:bg-black/75 text-white/90 active:text-white border border-white/20 backdrop-blur-xs transition-colors cursor-pointer"
+              className={`absolute left-3 top-1/2 -translate-y-1/2 z-30 p-2.5 rounded-full backdrop-blur-xs transition-colors cursor-pointer ${
+                isLogoSlideActive
+                  ? 'bg-[#211C1D]/10 hover:bg-[#211C1D]/20 text-[#211C1D]/75 border border-[#211C1D]/15'
+                  : 'bg-black/45 hover:bg-black/75 text-white/90 active:text-white border border-white/20'
+              }`}
               aria-label="Previous advertisement"
             >
               <ChevronLeft className="w-4 h-4" />
@@ -446,7 +517,11 @@ export const HomepageTopBanner: React.FC = () => {
             <button
               type="button"
               onClick={nextSlide}
-              className="absolute right-3 top-1/2 -translate-y-1/2 z-30 p-2.5 rounded-full bg-black/45 hover:bg-black/75 text-white/90 active:text-white border border-white/20 backdrop-blur-xs transition-colors cursor-pointer"
+              className={`absolute right-3 top-1/2 -translate-y-1/2 z-30 p-2.5 rounded-full backdrop-blur-xs transition-colors cursor-pointer ${
+                isLogoSlideActive
+                  ? 'bg-[#211C1D]/10 hover:bg-[#211C1D]/20 text-[#211C1D]/75 border border-[#211C1D]/15'
+                  : 'bg-black/45 hover:bg-black/75 text-white/90 active:text-white border border-white/20'
+              }`}
               aria-label="Next advertisement"
             >
               <ChevronRight className="w-4 h-4" />
@@ -494,7 +569,11 @@ export const HomepageTopBanner: React.FC = () => {
                         isActive
                           ? 'w-6 h-1.5 bg-[#C9AA72] shadow-sm'
                           : isEdge
-                          ? 'w-1 h-1 bg-white/40'
+                          ? isLogoSlideActive
+                            ? 'w-1 h-1 bg-[#211C1D]/25'
+                            : 'w-1 h-1 bg-white/40'
+                          : isLogoSlideActive
+                          ? 'w-1.5 h-1.5 bg-[#211C1D]/30 hover:bg-[#211C1D]/55'
                           : 'w-1.5 h-1.5 bg-white/40 hover:bg-white/80'
                       }`}
                       aria-label={`Go to slide ${idx + 1}`}
@@ -524,10 +603,12 @@ export const HomepageTopBanner: React.FC = () => {
         aria-label="Promotional Announcement"
         onMouseEnter={() => setIsPaused(true)}
         onMouseLeave={() => setIsPaused(false)}
-        className="hidden md:block relative w-full bg-[#1B1516] text-[#FCFAF7] overflow-hidden border-b border-[#C9AA72]/30 transition-all duration-300 shadow-md group"
+        className={`hidden md:block relative w-full overflow-hidden border-b border-[#C9AA72]/30 transition-colors duration-500 shadow-md group ${
+          isLogoSlideActive ? 'bg-[#F5EFE6] text-[#211C1D]' : 'bg-[#1B1516] text-[#FCFAF7]'
+        }`}
       >
         {/* Background Banner Image with Luxury Vignette & Dark Tint */}
-        {currentSlide.imageUrl && (
+        {!isLogoSlideActive && currentSlide.imageUrl && (
           <div className="absolute inset-0 pointer-events-none overflow-hidden">
             <img
               key={currentSlide.imageUrl}
@@ -547,58 +628,78 @@ export const HomepageTopBanner: React.FC = () => {
         <div className="absolute bottom-0 inset-x-0 h-[1px] bg-gradient-to-r from-transparent via-[#C9AA72]/40 to-transparent" />
 
         {/* Main Banner Content */}
-        <div className="relative z-10 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 md:py-10">
-          <div className="flex flex-col md:flex-row items-center justify-between gap-6 md:gap-10">
-            {/* Left: Text, Badges & Promotional Offer */}
-            <div className="flex-1 text-center md:text-left space-y-2.5 sm:space-y-3">
-              {/* Top Category / Tagline Pill */}
-              <div className="flex items-center justify-center md:justify-start gap-2 flex-wrap">
-                {currentSlide.badgeText && (
-                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 sm:py-1 bg-[#C9AA72]/20 border border-[#C9AA72]/50 text-[#C9AA72] rounded-full text-[10px] sm:text-xs font-semibold tracking-[0.2em] uppercase backdrop-blur-xs">
-                    <Sparkles className="w-3 h-3 text-[#C9AA72]" />
-                    <span>{currentSlide.badgeText}</span>
-                  </span>
-                )}
-
-                {/* Special Sale / Offer Message Highlight Badge */}
-                {currentSlide.offerHighlight && (
-                  <span className="inline-flex items-center gap-1.5 px-3 py-0.5 sm:py-1 bg-[#B91C1C] text-white rounded-full text-[10px] sm:text-xs font-bold tracking-wider uppercase shadow-xs">
-                    <Tag className="w-3 h-3" />
-                    <span>{currentSlide.offerHighlight}</span>
-                  </span>
-                )}
-              </div>
-
-              {/* Main Headline */}
-              {currentSlide.title && (
-                <h2 className="font-serif text-2xl sm:text-3xl md:text-4xl lg:text-5xl font-medium tracking-tight text-white leading-tight sm:leading-tight animate-in fade-in duration-300">
-                  {currentSlide.title}
-                </h2>
-              )}
-
-              {/* Subtext / Description */}
-              {currentSlide.description && (
-                <p className="font-sans text-xs sm:text-sm md:text-base text-stone-200/90 max-w-2xl leading-relaxed mx-auto md:mx-0">
-                  {currentSlide.description}
-                </p>
-              )}
-            </div>
-
-            {/* Right: Clickable Call-To-Action Button */}
-            {currentSlide.buttonText && (
-              <div className="shrink-0 flex flex-col items-center md:items-end justify-center">
-                <button
-                  type="button"
-                  onClick={() => handleCtaClick(currentSlide.buttonLink)}
-                  className="group/btn relative inline-flex items-center gap-2.5 px-6 sm:px-8 py-3 sm:py-3.5 bg-[#B91C1C] hover:bg-[#991B1B] active:bg-[#7F1D1D] text-white font-sans text-xs sm:text-sm font-semibold tracking-[0.16em] uppercase rounded-xs transition-all duration-200 shadow-lg hover:shadow-2xl hover:scale-[1.02] active:scale-[0.98] border border-white/20 cursor-pointer"
-                >
-                  <span>{currentSlide.buttonText}</span>
-                  <ArrowRight className="w-4 h-4 transition-transform group-hover/btn:translate-x-1" />
-                </button>
-              </div>
+        {isLogoSlideActive ? (
+          <div className="relative z-10 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 md:py-10 min-h-[188px] lg:min-h-[208px] flex items-center justify-center">
+            {!logoImgFailed ? (
+              <img
+                src={brandLogoUrl}
+                alt="ROSHI’S"
+                loading="eager"
+                decoding="async"
+                fetchPriority="high"
+                onError={() => setLogoImgFailed(true)}
+                className="h-28 lg:h-32 w-auto max-w-[340px] object-contain mix-blend-multiply transition-opacity duration-500"
+              />
+            ) : (
+              <span className="font-serif font-bold tracking-[0.08em] text-[#211C1D] text-4xl lg:text-5xl">
+                ROSHI’S
+              </span>
             )}
           </div>
-        </div>
+        ) : (
+          <div className="relative z-10 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 md:py-10">
+            <div className="flex flex-col md:flex-row items-center justify-between gap-6 md:gap-10">
+              {/* Left: Text, Badges & Promotional Offer */}
+              <div className="flex-1 text-center md:text-left space-y-2.5 sm:space-y-3">
+                {/* Top Category / Tagline Pill */}
+                <div className="flex items-center justify-center md:justify-start gap-2 flex-wrap">
+                  {currentSlide.badgeText && (
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 sm:py-1 bg-[#C9AA72]/20 border border-[#C9AA72]/50 text-[#C9AA72] rounded-full text-[10px] sm:text-xs font-semibold tracking-[0.2em] uppercase backdrop-blur-xs">
+                      <Sparkles className="w-3 h-3 text-[#C9AA72]" />
+                      <span>{currentSlide.badgeText}</span>
+                    </span>
+                  )}
+
+                  {/* Special Sale / Offer Message Highlight Badge */}
+                  {currentSlide.offerHighlight && (
+                    <span className="inline-flex items-center gap-1.5 px-3 py-0.5 sm:py-1 bg-[#B91C1C] text-white rounded-full text-[10px] sm:text-xs font-bold tracking-wider uppercase shadow-xs">
+                      <Tag className="w-3 h-3" />
+                      <span>{currentSlide.offerHighlight}</span>
+                    </span>
+                  )}
+                </div>
+
+                {/* Main Headline */}
+                {currentSlide.title && (
+                  <h2 className="font-serif text-2xl sm:text-3xl md:text-4xl lg:text-5xl font-medium tracking-tight text-white leading-tight sm:leading-tight animate-in fade-in duration-300">
+                    {currentSlide.title}
+                  </h2>
+                )}
+
+                {/* Subtext / Description */}
+                {currentSlide.description && (
+                  <p className="font-sans text-xs sm:text-sm md:text-base text-stone-200/90 max-w-2xl leading-relaxed mx-auto md:mx-0">
+                    {currentSlide.description}
+                  </p>
+                )}
+              </div>
+
+              {/* Right: Clickable Call-To-Action Button */}
+              {currentSlide.buttonText && (
+                <div className="shrink-0 flex flex-col items-center md:items-end justify-center">
+                  <button
+                    type="button"
+                    onClick={() => handleCtaClick(currentSlide.buttonLink)}
+                    className="group/btn relative inline-flex items-center gap-2.5 px-6 sm:px-8 py-3 sm:py-3.5 bg-[#B91C1C] hover:bg-[#991B1B] active:bg-[#7F1D1D] text-white font-sans text-xs sm:text-sm font-semibold tracking-[0.16em] uppercase rounded-xs transition-all duration-200 shadow-lg hover:shadow-2xl hover:scale-[1.02] active:scale-[0.98] border border-white/20 cursor-pointer"
+                  >
+                    <span>{currentSlide.buttonText}</span>
+                    <ArrowRight className="w-4 h-4 transition-transform group-hover/btn:translate-x-1" />
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* Multi-banner Navigation Controls for Desktop */}
         {baseSlides.length > 1 && (
@@ -607,7 +708,11 @@ export const HomepageTopBanner: React.FC = () => {
             <button
               type="button"
               onClick={prevSlide}
-              className="absolute left-2 top-1/2 -translate-y-1/2 p-2 rounded-full bg-black/40 hover:bg-black/80 text-white/70 hover:text-white border border-white/10 opacity-0 group-hover:opacity-100 transition-opacity duration-200 cursor-pointer"
+              className={`absolute left-2 top-1/2 -translate-y-1/2 p-2 rounded-full opacity-0 group-hover:opacity-100 transition-opacity duration-200 cursor-pointer ${
+                isLogoSlideActive
+                  ? 'bg-[#211C1D]/10 hover:bg-[#211C1D]/20 text-[#211C1D]/75 border border-[#211C1D]/15'
+                  : 'bg-black/40 hover:bg-black/80 text-white/70 hover:text-white border border-white/10'
+              }`}
               aria-label="Previous promotional banner"
             >
               <ChevronLeft className="w-4 h-4" />
@@ -617,7 +722,11 @@ export const HomepageTopBanner: React.FC = () => {
             <button
               type="button"
               onClick={nextSlide}
-              className="absolute right-2 top-1/2 -translate-y-1/2 p-2 rounded-full bg-black/40 hover:bg-black/80 text-white/70 hover:text-white border border-white/10 opacity-0 group-hover:opacity-100 transition-opacity duration-200 cursor-pointer"
+              className={`absolute right-2 top-1/2 -translate-y-1/2 p-2 rounded-full opacity-0 group-hover:opacity-100 transition-opacity duration-200 cursor-pointer ${
+                isLogoSlideActive
+                  ? 'bg-[#211C1D]/10 hover:bg-[#211C1D]/20 text-[#211C1D]/75 border border-[#211C1D]/15'
+                  : 'bg-black/40 hover:bg-black/80 text-white/70 hover:text-white border border-white/10'
+              }`}
               aria-label="Next promotional banner"
             >
               <ChevronRight className="w-4 h-4" />
@@ -660,7 +769,11 @@ export const HomepageTopBanner: React.FC = () => {
                         isActive
                           ? 'w-5 h-1.5 bg-[#C9AA72]'
                           : isEdge
-                          ? 'w-1 h-1 bg-white/40'
+                          ? isLogoSlideActive
+                            ? 'w-1 h-1 bg-[#211C1D]/25'
+                            : 'w-1 h-1 bg-white/40'
+                          : isLogoSlideActive
+                          ? 'w-1.5 h-1.5 bg-[#211C1D]/30 hover:bg-[#211C1D]/55'
                           : 'w-1.5 h-1.5 bg-white/40 hover:bg-white/80'
                       }`}
                       aria-label={`Go to slide ${idx + 1}`}
