@@ -18,6 +18,7 @@ import { ProductCompareModal } from './components/common/ProductCompareModal';
 import { LiveSupportChatWidget } from './components/common/LiveSupportChatWidget';
 import { BackToTopButton } from './components/common/BackToTopButton';
 import { ExitConfirmationGuard } from './components/common/ExitConfirmationGuard';
+import { BrandSplashScreen } from './components/common/BrandSplashScreen';
 
 // Home Sections
 import { HomepageTopBanner } from './components/home/HomepageTopBanner';
@@ -152,6 +153,7 @@ function AppContent() {
         onTrackOrder={(orderId) => navigate('order-tracking', orderId)}
       />
       <ExitConfirmationGuard />
+      <BrandSplashScreen />
     </div>
   );
 }
