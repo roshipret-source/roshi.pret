@@ -11,7 +11,7 @@ import { HomepageTopBanner as HomepageTopBannerType } from '../../types';
 import { getResponsiveImageProps } from '../../utils/responsiveImages';
 
 const LOGO_INTRO_SLIDE_ID = '__roshis_logo_intro__';
-const LOGO_INTRO_SLIDE_DURATION_MS = 3000;
+const LOGO_INTRO_SLIDE_DURATION_MS = 1500;
 const PROMO_SLIDE_DURATION_MS = 2600;
 const DEFAULT_ROSHIS_LOGO =
   '/uploads/1792342826329_5is5o_WhatsApp_Image_2026-09-30_at_8.jpeg';
