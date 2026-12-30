@@ -10,9 +10,8 @@ import {
   MediaUploadProgress,
   getOptimizationSummaryForUrl,
   formatOptimizationNotice,
+  saveStoreStateToServerDetailed,
 } from '../../utils/mediaStorage';
-import { saveStoreStateToFirestore } from '../../services/firebaseStoreService';
-import { getAdminRequestHeaders } from '../../utils/adminAuthBridge';
 import { HairCareMediaModal } from './HairCareMediaModal';
 import {
   Droplets,
@@ -249,30 +248,22 @@ export const HairCareSubcategoriesMediaManager: React.FC = () => {
       return s;
     });
 
-    // 1. Update React Store Context & localStorage
+    // 1. Save authoritatively to server & Cloud Firestore first
+    const saveRes = await saveStoreStateToServerDetailed({ hairCareSubcategories: updatedSubcategories });
+    if (!saveRes.ok) {
+      console.error('[HairCareSubcategoriesMediaManager] Cover save failed:', saveRes);
+      const errMsg = `Save Failed: ${saveRes.error || 'Could not save to the database.'}`;
+      setStatusMessage({ type: 'error', text: errMsg });
+      showToast(errMsg, 'error');
+      return;
+    }
+
+    // 2. Commit to React context once server confirms
     updateHairCareSubcategory(subId, {
       image: targetImageUrl,
     });
-
     if (currentSub.id === subId) {
       setActiveCoverImage(targetImageUrl);
-    }
-
-    // 2. Direct Cloud Firestore write
-    saveStoreStateToFirestore({ hairCareSubcategories: updatedSubcategories }).catch((err) =>
-      console.warn('Direct Firestore save warning:', err)
-    );
-
-    // 3. Persistent server disk write
-    try {
-      await fetch('/api/haircare-subcategories', {
-        method: 'POST',
-        credentials: 'include',
-        headers: getAdminRequestHeaders(true),
-        body: JSON.stringify({ subcategories: updatedSubcategories }),
-      });
-    } catch (apiErr) {
-      console.warn('API sync warning:', apiErr);
     }
 
     setImageWorkingState((prev) => ({
@@ -422,25 +413,12 @@ export const HairCareSubcategoriesMediaManager: React.FC = () => {
       }
       setHasUnsavedChanges(false);
 
-      // Instantly persist to store & server disk
+      // Persist authoritatively to server & Cloud Firestore via StoreContext
       updateHairCareSubcategory(currentSub.id, {
         images: updatedImages,
         image: newCover,
         tagline: activeTagline || currentSub.tagline,
       });
-
-      fetch('/api/haircare-subcategories', {
-        method: 'POST',
-        credentials: 'include',
-        headers: getAdminRequestHeaders(true),
-        body: JSON.stringify({
-          subcategories: subcategoriesList.map((s) =>
-            s.id === currentSub.id
-              ? { ...s, images: updatedImages, image: newCover }
-              : s
-          ),
-        }),
-      }).catch(() => {});
 
       const lastOpt = getOptimizationSummaryForUrl(newlyUploaded[newlyUploaded.length - 1]);
       const optSuffix =
@@ -553,24 +531,13 @@ export const HairCareSubcategoriesMediaManager: React.FC = () => {
       setActiveVideos(updatedVideos);
       setHasUnsavedChanges(false);
 
-      // Instantly persist to store & server disk
+      // Persist authoritatively to server & Cloud Firestore via StoreContext
       updateHairCareSubcategory(currentSub.id, {
         videos: updatedVideos,
         images: activeImages,
         image: activeCoverImage || activeImages[0] || currentSub.defaultImage,
         tagline: activeTagline || currentSub.tagline,
       });
-
-      fetch('/api/haircare-subcategories', {
-        method: 'POST',
-        credentials: 'include',
-        headers: getAdminRequestHeaders(true),
-        body: JSON.stringify({
-          subcategories: subcategoriesList.map((s) =>
-            s.id === currentSub.id ? { ...s, videos: updatedVideos } : s
-          ),
-        }),
-      }).catch(() => {});
 
       const msg = `Successfully uploaded and permanently saved ${newlyUploadedVideos.length} video(s) for ${currentSub.name}!`;
       setStatusMessage({ type: 'success', text: msg });
@@ -594,17 +561,7 @@ export const HairCareSubcategoriesMediaManager: React.FC = () => {
       images: updated,
       image: newCover,
     });
-    fetch('/api/haircare-subcategories', {
-      method: 'POST',
-      credentials: 'include',
-      headers: getAdminRequestHeaders(true),
-      body: JSON.stringify({
-        subcategories: subcategoriesList.map((s) =>
-          s.id === currentSub.id ? { ...s, images: updated, image: newCover } : s
-        ),
-      }),
-    }).catch(() => {});
-    const msg = `Photo removed from ${currentSub.name} and changes permanently saved.`;
+    const msg = `Photo removed from ${currentSub.name} and changes saved.`;
     setStatusMessage({ type: 'info', text: msg });
     showToast(msg, 'info');
   };
@@ -616,17 +573,7 @@ export const HairCareSubcategoriesMediaManager: React.FC = () => {
     updateHairCareSubcategory(currentSub.id, {
       videos: updated,
     });
-    fetch('/api/haircare-subcategories', {
-      method: 'POST',
-      credentials: 'include',
-      headers: getAdminRequestHeaders(true),
-      body: JSON.stringify({
-        subcategories: subcategoriesList.map((s) =>
-          s.id === currentSub.id ? { ...s, videos: updated } : s
-        ),
-      }),
-    }).catch(() => {});
-    const msg = `Video removed from ${currentSub.name} and changes permanently saved.`;
+    const msg = `Video removed from ${currentSub.name} and changes saved.`;
     setStatusMessage({ type: 'info', text: msg });
     showToast(msg, 'info');
   };
@@ -637,16 +584,6 @@ export const HairCareSubcategoriesMediaManager: React.FC = () => {
     updateHairCareSubcategory(currentSub.id, {
       image: imgUrl,
     });
-    fetch('/api/haircare-subcategories', {
-      method: 'POST',
-      credentials: 'include',
-      headers: getAdminRequestHeaders(true),
-      body: JSON.stringify({
-        subcategories: subcategoriesList.map((s) =>
-          s.id === currentSub.id ? { ...s, image: imgUrl } : s
-        ),
-      }),
-    }).catch(() => {});
     showToast(`Set as main cover photo for ${currentSub.name}.`, 'info');
   };
 
@@ -775,32 +712,27 @@ export const HairCareSubcategoriesMediaManager: React.FC = () => {
         : s
     );
 
-    // 1. Update React store context & localStorage
-    updateHairCareSubcategory(currentSub.id, {
-      images: activeImages,
-      videos: activeVideos,
-      image: activeCoverImage || activeImages[0] || currentSub.defaultImage,
-      iconImage: activeIconImage || undefined,
-      tagline: activeTagline || currentSub.tagline,
-    });
-
-    // 2. Persistent server API write & Cloud Firestore write
+    // Persist authoritatively via /api/store-state (works on both Express and Vercel)
     try {
-      const apiRes = await fetch('/api/haircare-subcategories', {
-        method: 'POST',
-        credentials: 'include',
-        headers: getAdminRequestHeaders(true),
-        body: JSON.stringify({ subcategories: updatedSubcategories }),
-      });
-
-      if (!apiRes.ok) {
-        throw new Error('Server returned error while saving hair care media');
+      const saveRes = await saveStoreStateToServerDetailed({ hairCareSubcategories: updatedSubcategories });
+      if (!saveRes.ok) {
+        console.error('[HairCareSubcategoriesMediaManager] Save failed:', saveRes);
+        const errMsg = `Save Failed: ${saveRes.error || 'Could not save to the database.'}`;
+        setStatusMessage({ type: 'error', text: errMsg });
+        showToast(errMsg, 'error');
+        return;
       }
 
-      await saveStoreStateToFirestore({ hairCareSubcategories: updatedSubcategories });
+      updateHairCareSubcategory(currentSub.id, {
+        images: activeImages,
+        videos: activeVideos,
+        image: activeCoverImage || activeImages[0] || currentSub.defaultImage,
+        iconImage: activeIconImage || undefined,
+        tagline: activeTagline || currentSub.tagline,
+      });
 
       setHasUnsavedChanges(false);
-      const successMsg = `Hair Care Category "${currentSub.name}" saved permanently! All ${activeImages.length} photo(s), ${activeVideos.length} video(s), icon, and cover are synced to Cloud Firestore and server storage.`;
+      const successMsg = `Hair Care Category "${currentSub.name}" saved permanently! All ${activeImages.length} photo(s), ${activeVideos.length} video(s), icon, and cover are synced to Cloud Firestore.`;
       setStatusMessage({ type: 'success', text: successMsg });
       showToast(successMsg, 'success');
     } catch (apiErr: any) {

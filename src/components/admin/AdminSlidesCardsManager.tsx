@@ -5,7 +5,7 @@ import { COLLECTION_CARDS } from '../home/CollectionsSection';
 import { INITIAL_HERBAL_ESSENCE_SETTINGS } from '../../data/mockData';
 import {
   uploadMediaPermanently,
-  saveStoreStateToServer,
+  saveStoreStateToServerDetailed,
   isImageFileCandidate,
   getOptimizationSummaryForUrl,
   formatOptimizationNotice,
@@ -543,17 +543,16 @@ export const AdminSlidesCardsManager: React.FC = () => {
         newArrivalsBannerImage: naBanner,
         newArrivalsCards: naCards,
       };
-      updateStoreSettings(updates);
-      await saveStoreStateToServer({
-        storeSettings: {
-          ...storeSettings,
-          ...updates,
-        },
-      });
+      const res = await updateStoreSettings(updates);
+      if (!res.ok) {
+        console.error('[AdminSlidesCardsManager] New Arrivals save failed:', res);
+        return;
+      }
       setNaSaved(true);
       setTimeout(() => setNaSaved(false), 3000);
       showToast('New Arrivals banner and sliding cards saved permanently!', 'success');
     } catch (err: any) {
+      console.error('[AdminSlidesCardsManager] New Arrivals save error:', err);
       showToast(err.message || 'Failed to save New Arrivals', 'error');
     } finally {
       setNaSaving(false);
@@ -567,17 +566,16 @@ export const AdminSlidesCardsManager: React.FC = () => {
         collectionsBannerImage: colBanner,
         collectionsCards: colCards,
       };
-      updateStoreSettings(updates);
-      await saveStoreStateToServer({
-        storeSettings: {
-          ...storeSettings,
-          ...updates,
-        },
-      });
+      const res = await updateStoreSettings(updates);
+      if (!res.ok) {
+        console.error('[AdminSlidesCardsManager] Collections save failed:', res);
+        return;
+      }
       setColSaved(true);
       setTimeout(() => setColSaved(false), 3000);
       showToast('Explore Our Collection banner and sliding cards saved permanently!', 'success');
     } catch (err: any) {
+      console.error('[AdminSlidesCardsManager] Collections save error:', err);
       showToast(err.message || 'Failed to save Explore Our Collection', 'error');
     } finally {
       setColSaving(false);
@@ -591,17 +589,23 @@ export const AdminSlidesCardsManager: React.FC = () => {
         imageUrl: heBanner,
         slides: heSlides,
       };
-      updateHerbalEssenceSettings(updates);
-      await saveStoreStateToServer({
+      const res = await saveStoreStateToServerDetailed({
         herbalEssenceSettings: {
           ...herbalEssenceSettings,
           ...updates,
         },
       });
+      if (!res.ok) {
+        console.error('[AdminSlidesCardsManager] Herbal Essence save failed:', res);
+        showToast(res.error || 'Failed to save Herbal Essence Oil to the database.', 'error');
+        return;
+      }
+      updateHerbalEssenceSettings(updates, { skipServerSync: true });
       setHeSaved(true);
       setTimeout(() => setHeSaved(false), 3000);
       showToast('Herbal Essence Oil banner and carousel slides saved permanently!', 'success');
     } catch (err: any) {
+      console.error('[AdminSlidesCardsManager] Herbal Essence save error:', err);
       showToast(err.message || 'Failed to save Herbal Essence Oil', 'error');
     } finally {
       setHeSaving(false);
@@ -615,17 +619,16 @@ export const AdminSlidesCardsManager: React.FC = () => {
         bestsellersBannerImage: bsBanner,
         bestsellersCards: bsCards,
       };
-      updateStoreSettings(updates);
-      await saveStoreStateToServer({
-        storeSettings: {
-          ...storeSettings,
-          ...updates,
-        },
-      });
+      const res = await updateStoreSettings(updates);
+      if (!res.ok) {
+        console.error('[AdminSlidesCardsManager] Bestsellers save failed:', res);
+        return;
+      }
       setBsSaved(true);
       setTimeout(() => setBsSaved(false), 3000);
       showToast('Best Seller banner and sliding cards saved permanently!', 'success');
     } catch (err: any) {
+      console.error('[AdminSlidesCardsManager] Bestsellers save error:', err);
       showToast(err.message || 'Failed to save Best Seller', 'error');
     } finally {
       setBsSaving(false);

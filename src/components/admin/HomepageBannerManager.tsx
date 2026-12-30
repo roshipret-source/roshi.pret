@@ -3,7 +3,7 @@ import { useStore } from '../../context/StoreContext';
 import { HomepageTopBanner } from '../../types';
 import {
   uploadMediaPermanently,
-  saveStoreStateToServer,
+  saveStoreStateToServerDetailed,
   isImageFileCandidate,
   getOptimizationSummaryForUrl,
   formatOptimizationNotice,
@@ -235,15 +235,23 @@ export const HomepageBannerManager: React.FC = () => {
       );
       const optSummary = getOptimizationSummaryForUrl(permanentUrl);
 
-      updateHomepageTopBanner(imageModalBanner.id, {
-        imageUrl: permanentUrl,
-      });
-
-      // Synchronize with server and Cloud Firestore
+      // Synchronize with server and Cloud Firestore FIRST — never fake success
       const updatedList = homepageTopBanners.map((b) =>
         b.id === imageModalBanner.id ? { ...b, imageUrl: permanentUrl } : b
       );
-      await saveStoreStateToServer({ homepageTopBanners: updatedList });
+      const saveRes = await saveStoreStateToServerDetailed({ homepageTopBanners: updatedList });
+      if (!saveRes.ok) {
+        console.error('[HomepageBannerManager] Picture save failed:', saveRes);
+        showToast(saveRes.error || 'Failed to save banner picture to the database.', 'error');
+        return;
+      }
+      updateHomepageTopBanner(
+        imageModalBanner.id,
+        {
+          imageUrl: permanentUrl,
+        },
+        { skipServerSync: true }
+      );
 
       showToast(
         optSummary
@@ -290,29 +298,38 @@ export const HomepageBannerManager: React.FC = () => {
         offerHighlight: textFormData.offerHighlight.trim(),
       };
 
-      updateHomepageTopBanner(textModalBanner.id, updates);
-
       const updatedList = homepageTopBanners.map((b) =>
         b.id === textModalBanner.id ? { ...b, ...updates } : b
       );
-      await saveStoreStateToServer({ homepageTopBanners: updatedList });
+      const saveRes = await saveStoreStateToServerDetailed({ homepageTopBanners: updatedList });
+      if (!saveRes.ok) {
+        console.error('[HomepageBannerManager] Text save failed:', saveRes);
+        showToast(saveRes.error || 'Failed to save banner text to the database.', 'error');
+        return;
+      }
+      updateHomepageTopBanner(textModalBanner.id, updates, { skipServerSync: true });
 
       showToast('Banner text saved permanently!', 'success');
       setTextModalBanner(null);
     } catch (err: any) {
-      showToast('Failed to save text changes. Please try again.', 'error');
+      console.error('[HomepageBannerManager] Text save error:', err);
+      showToast(err?.message || 'Failed to save text changes. Please try again.', 'error');
     }
   };
 
   // 3. TOGGLE SHOW / HIDE (Active vs Inactive)
   const handleToggleShowHide = async (banner: HomepageTopBanner) => {
     const nextState = !banner.enabled;
-    updateHomepageTopBanner(banner.id, { enabled: nextState });
-
     const updatedList = homepageTopBanners.map((b) =>
       b.id === banner.id ? { ...b, enabled: nextState } : b
     );
-    await saveStoreStateToServer({ homepageTopBanners: updatedList });
+    const saveRes = await saveStoreStateToServerDetailed({ homepageTopBanners: updatedList });
+    if (!saveRes.ok) {
+      console.error('[HomepageBannerManager] Toggle save failed:', saveRes);
+      showToast(saveRes.error || 'Failed to update banner visibility in the database.', 'error');
+      return;
+    }
+    updateHomepageTopBanner(banner.id, { enabled: nextState }, { skipServerSync: true });
 
     if (nextState) {
       showToast(`"${getBannerMeta(banner, 0).simpleName}" is now Active and visible on the website!`, 'success');
@@ -324,15 +341,21 @@ export const HomepageBannerManager: React.FC = () => {
   // 4. SAVE CHANGES DIRECTLY ON CARD
   const handleCardSaveChanges = async (banner: HomepageTopBanner) => {
     try {
-      await saveStoreStateToServer({ homepageTopBanners });
+      const saveRes = await saveStoreStateToServerDetailed({ homepageTopBanners });
+      if (!saveRes.ok) {
+        console.error('[HomepageBannerManager] Card save failed:', saveRes);
+        showToast(saveRes.error || 'Could not save banner changes to the database.', 'error');
+        return;
+      }
       setSavedFeedbackMap((prev) => ({ ...prev, [banner.id]: true }));
       showToast(`Changes for "${getBannerMeta(banner, 0).simpleName}" saved permanently!`, 'success');
 
       setTimeout(() => {
         setSavedFeedbackMap((prev) => ({ ...prev, [banner.id]: false }));
       }, 3000);
-    } catch {
-      showToast('Could not save changes. Please try again.', 'error');
+    } catch (err: any) {
+      console.error('[HomepageBannerManager] Card save error:', err);
+      showToast(err?.message || 'Could not save changes. Please try again.', 'error');
     }
   };
 

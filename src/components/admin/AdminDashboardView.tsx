@@ -93,17 +93,21 @@ export const AdminDashboardView: React.FC = () => {
     title: string;
     itemName: string;
     message: string;
-    onConfirm: () => void;
+    isDeleting: boolean;
+    error: string | null;
+    onConfirm: () => void | Promise<void>;
   }>({
     isOpen: false,
     title: '',
     itemName: '',
     message: '',
+    isDeleting: false,
+    error: null,
     onConfirm: () => {},
   });
 
   const closeDeleteModal = () => {
-    setDeleteModal((prev) => ({ ...prev, isOpen: false }));
+    setDeleteModal((prev) => ({ ...prev, isOpen: false, isDeleting: false, error: null }));
   };
 
   // Safe Deletion Handlers
@@ -113,12 +117,29 @@ export const AdminDashboardView: React.FC = () => {
       title: 'Delete Product',
       itemName: product.name,
       message: 'Are you sure you want to delete this product from your store?',
+      isDeleting: false,
+      error: null,
       onConfirm: async () => {
-        const res = await deleteProduct(product.id);
-        if (res.ok) {
-          showToast(`Product "${product.name}" deleted permanently.`, 'info');
+        setDeleteModal((prev) => ({ ...prev, isDeleting: true, error: null }));
+        try {
+          const res = await deleteProduct(product.id);
+          if (res.ok) {
+            showToast(`Product "${product.name}" deleted permanently.`, 'info');
+            closeDeleteModal();
+          } else {
+            setDeleteModal((prev) => ({
+              ...prev,
+              isDeleting: false,
+              error: res.error || 'Could not delete this product from the server database. Please try again.',
+            }));
+          }
+        } catch (err: any) {
+          setDeleteModal((prev) => ({
+            ...prev,
+            isDeleting: false,
+            error: err?.message || 'Unexpected error while deleting this product. Please try again.',
+          }));
         }
-        closeDeleteModal();
       },
     });
   };
@@ -129,6 +150,8 @@ export const AdminDashboardView: React.FC = () => {
       title: 'Delete Category',
       itemName: category.name,
       message: 'Are you sure you want to delete this category?',
+      isDeleting: false,
+      error: null,
       onConfirm: () => {
         deleteCategory(category.id);
         showToast(`Category "${category.name}" removed.`, 'info');
@@ -143,6 +166,8 @@ export const AdminDashboardView: React.FC = () => {
       title: 'Delete Coupon',
       itemName: coupon.code,
       message: 'Are you sure you want to delete this discount coupon?',
+      isDeleting: false,
+      error: null,
       onConfirm: () => {
         deleteCoupon(coupon.code);
         showToast(`Coupon "${coupon.code}" deleted.`, 'info');
@@ -157,6 +182,8 @@ export const AdminDashboardView: React.FC = () => {
       title: 'Delete Review',
       itemName: `Review by ${review.firstName}`,
       message: 'Are you sure you want to delete this customer review?',
+      isDeleting: false,
+      error: null,
       onConfirm: () => {
         deleteReview(review.id);
         showToast('Review removed.', 'info');
@@ -217,22 +244,20 @@ export const AdminDashboardView: React.FC = () => {
       stock: newStock,
       availability: newStock > 0 ? (newStock <= threshold ? 'low_stock' : 'in_stock') : 'out_of_stock',
     }).then((res) => {
-      if (res.ok) {
-        showToast(`Stock updated permanently for ${p?.name || 'item'}.`, 'success');
+      if (!res.ok) return;
+      showToast(`Stock updated permanently for ${p?.name || 'item'}.`, 'success');
+      if (alertEnabled && newStock <= threshold) {
+        setTimeout(() => {
+          showToast(
+            newStock === 0
+              ? `⚠️ Out of Stock Alert: "${p?.name || 'Item'}" inventory is at 0 units!`
+              : `⚠️ Low Stock Alert: "${p?.name || 'Item'}" has dropped to ${newStock} units (threshold: ${threshold})!`,
+            'warning',
+            { title: 'Inventory Alert Triggered' }
+          );
+        }, 400);
       }
     });
-
-    if (alertEnabled && newStock <= threshold) {
-      setTimeout(() => {
-        showToast(
-          newStock === 0
-            ? `⚠️ Out of Stock Alert: "${p?.name || 'Item'}" inventory is at 0 units!`
-            : `⚠️ Low Stock Alert: "${p?.name || 'Item'}" has dropped to ${newStock} units (threshold: ${threshold})!`,
-          'warning',
-          { title: 'Inventory Alert Triggered' }
-        );
-      }, 400);
-    }
   };
 
   // Tab switch helper
@@ -479,6 +504,8 @@ export const AdminDashboardView: React.FC = () => {
         title={deleteModal.title}
         itemName={deleteModal.itemName}
         message={deleteModal.message}
+        isDeleting={deleteModal.isDeleting}
+        error={deleteModal.error}
         onConfirm={deleteModal.onConfirm}
         onCancel={closeDeleteModal}
       />

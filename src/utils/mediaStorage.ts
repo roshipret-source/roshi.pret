@@ -985,17 +985,74 @@ export async function uploadMediaPermanently(
 export interface SaveApiResult<T = any> {
   ok: boolean;
   error?: string;
+  code?: string;
   status?: number;
   quotaExceeded?: boolean;
+  billingIssue?: boolean;
   data?: T;
 }
 
+const API_REQUEST_TIMEOUT_MS = 20000;
+
+async function fetchWithTimeout(
+  url: string,
+  options: RequestInit = {},
+  timeoutMs = API_REQUEST_TIMEOUT_MS
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function safeJson(res: Response): Promise<Record<string, any> | null> {
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  if (!contentType.includes('application/json')) {
+    return null;
+  }
   try {
     return (await res.json()) as Record<string, any>;
   } catch {
     return null;
   }
+}
+
+function describeHttpFailure(res: Response, data: Record<string, any> | null, actionLabel: string): string {
+  if (data && typeof data.error === 'string' && data.error.trim()) {
+    return data.error.trim();
+  }
+  if (res.status === 402) {
+    return `Firebase billing issue blocked this save to ${actionLabel} (HTTP 402). Please check your Firebase project billing / Blaze plan status.`;
+  }
+  if (res.status === 401) {
+    return `Admin sign-in is required to ${actionLabel}. Please log in again.`;
+  }
+  if (res.status === 403) {
+    return `Permission or access denied while trying to ${actionLabel} (HTTP 403). Please refresh, sign in again, or check Firebase rules.`;
+  }
+  if (res.status === 404) {
+    return `The server endpoint to ${actionLabel} was not found (HTTP 404). Please redeploy the app.`;
+  }
+  if (res.status === 413) {
+    return `The data being saved is too large for Firebase/server (HTTP 413). Please upload images/videos instead of embedding large raw files.`;
+  }
+  if (res.status === 429) {
+    return 'Firebase daily quota limit reached (HTTP 429). Your changes were NOT saved — please check quota/billing or try again later.';
+  }
+  if (res.status >= 500) {
+    return `Server/database error while trying to ${actionLabel} (HTTP ${res.status}). Your changes were not saved — please check Firebase status and retry.`;
+  }
+  return `Failed to ${actionLabel} (HTTP ${res.status}).`;
+}
+
+function describeNetworkError(err: unknown, actionLabel: string): string {
+  if (err && typeof err === 'object' && (err as { name?: string }).name === 'AbortError') {
+    return `The request to ${actionLabel} timed out. Please check your connection and verify whether the change saved after refreshing.`;
+  }
+  return `Network error while trying to ${actionLabel}. Please check your internet connection and try again.`;
 }
 
 /**
@@ -1004,10 +1061,10 @@ async function safeJson(res: Response): Promise<Record<string, any> | null> {
 export async function fetchProductsFromServer(): Promise<any[] | null> {
   // 1. Try authoritative server API with cache busting
   try {
-    const res = await fetch(`/api/products?t=${Date.now()}`, {
+    const res = await fetchWithTimeout(`/api/products?t=${Date.now()}`, {
       cache: 'no-store',
       headers: { 'Cache-Control': 'no-cache' },
-    });
+    }, 15000);
     if (res.ok) {
       const data = await safeJson(res);
       if (data && data.success && Array.isArray(data.products)) {
@@ -1040,7 +1097,7 @@ export async function saveProductsToServerDetailed(products: any[]): Promise<Sav
   }
 
   try {
-    const res = await fetch('/api/products', {
+    const res = await fetchWithTimeout('/api/products', {
       method: 'POST',
       credentials: 'include',
       headers: getAdminRequestHeaders(true),
@@ -1055,22 +1112,12 @@ export async function saveProductsToServerDetailed(products: any[]): Promise<Sav
       ok: false,
       status: res.status,
       quotaExceeded: Boolean(data?.quotaExceeded || res.status === 429),
-      error:
-        data?.error ||
-        (res.status === 401
-          ? 'Admin sign-in is required to save products. Please log in again.'
-          : `Failed to save products (HTTP ${res.status}).`),
+      error: describeHttpFailure(res, data, 'save products'),
     };
-  } catch {
-    // Fallback to direct Firestore only on network failure (static hosting)
-    const fallbackOk = await saveProductsToFirestore(products);
-    if (fallbackOk) {
-      notifyStorefrontSync('products');
-      return { ok: true, data: products };
-    }
+  } catch (err) {
     return {
       ok: false,
-      error: 'Unable to reach the server database to save products. Please check your connection and try again.',
+      error: describeNetworkError(err, 'save products to the server database'),
     };
   }
 }
@@ -1085,7 +1132,7 @@ export async function saveSingleProductToServer(product: any): Promise<SaveApiRe
     return { ok: false, error: 'Invalid product payload.' };
   }
   try {
-    const res = await fetch('/api/products', {
+    const res = await fetchWithTimeout('/api/products', {
       method: 'POST',
       credentials: 'include',
       headers: getAdminRequestHeaders(true),
@@ -1104,16 +1151,12 @@ export async function saveSingleProductToServer(product: any): Promise<SaveApiRe
       ok: false,
       status: res.status,
       quotaExceeded: Boolean(data?.quotaExceeded || res.status === 429),
-      error:
-        data?.error ||
-        (res.status === 401
-          ? 'Admin sign-in is required to save products. Please log in again.'
-          : `Failed to save product (HTTP ${res.status}).`),
+      error: describeHttpFailure(res, data, 'save this product'),
     };
-  } catch {
+  } catch (err) {
     return {
       ok: false,
-      error: 'Network error while saving product to the server database. Please try again.',
+      error: describeNetworkError(err, 'save this product to the server database'),
     };
   }
 }
@@ -1126,7 +1169,7 @@ export async function updateSingleProductOnServer(
     return { ok: false, error: 'Invalid product update payload.' };
   }
   try {
-    const res = await fetch(`/api/products/${encodeURIComponent(id)}`, {
+    const res = await fetchWithTimeout(`/api/products/${encodeURIComponent(id)}`, {
       method: 'PUT',
       credentials: 'include',
       headers: getAdminRequestHeaders(true),
@@ -1145,16 +1188,13 @@ export async function updateSingleProductOnServer(
       ok: false,
       status: res.status,
       quotaExceeded: Boolean(data?.quotaExceeded || res.status === 429),
-      error:
-        data?.error ||
-        (res.status === 401
-          ? 'Admin sign-in is required to update products. Please log in again.'
-          : `Failed to update product (HTTP ${res.status}).`),
+      error: describeHttpFailure(res, data, 'update this product'),
+      data: data?.products ? { products: data.products } : undefined,
     };
-  } catch {
+  } catch (err) {
     return {
       ok: false,
-      error: 'Network error while updating product on the server database. Please try again.',
+      error: describeNetworkError(err, 'update this product on the server database'),
     };
   }
 }
@@ -1166,7 +1206,7 @@ export async function deleteSingleProductOnServer(
     return { ok: false, error: 'Product ID is required.' };
   }
   try {
-    const res = await fetch(`/api/products/${encodeURIComponent(id)}`, {
+    const res = await fetchWithTimeout(`/api/products/${encodeURIComponent(id)}`, {
       method: 'DELETE',
       credentials: 'include',
       headers: getAdminRequestHeaders(false),
@@ -1180,16 +1220,13 @@ export async function deleteSingleProductOnServer(
       ok: false,
       status: res.status,
       quotaExceeded: Boolean(data?.quotaExceeded || res.status === 429),
-      error:
-        data?.error ||
-        (res.status === 401
-          ? 'Admin sign-in is required to delete products. Please log in again.'
-          : `Failed to delete product (HTTP ${res.status}).`),
+      error: describeHttpFailure(res, data, 'delete this product'),
+      data: data?.products ? { products: data.products } : undefined,
     };
-  } catch {
+  } catch (err) {
     return {
       ok: false,
-      error: 'Network error while deleting product from the server database. Please try again.',
+      error: describeNetworkError(err, 'delete this product from the server database'),
     };
   }
 }
@@ -1200,10 +1237,10 @@ export async function deleteSingleProductOnServer(
 export async function fetchStoreStateFromServer(): Promise<Record<string, any> | null> {
   // 1. Fetch from authoritative server API with cache busting
   try {
-    const res = await fetch(`/api/store-state?t=${Date.now()}`, {
+    const res = await fetchWithTimeout(`/api/store-state?t=${Date.now()}`, {
       cache: 'no-store',
       headers: { 'Cache-Control': 'no-cache' },
-    });
+    }, 15000);
     if (res.ok) {
       const data = await safeJson(res);
       if (data && data.success && data.state && typeof data.state === 'object' && Object.keys(data.state).length > 0) {
@@ -1238,7 +1275,7 @@ export async function saveStoreStateToServerDetailed(
   }
 
   try {
-    const res = await fetch('/api/store-state', {
+    const res = await fetchWithTimeout('/api/store-state', {
       method: 'POST',
       credentials: 'include',
       headers: getAdminRequestHeaders(true),
@@ -1249,26 +1286,29 @@ export async function saveStoreStateToServerDetailed(
       notifyStorefrontSync('store-state');
       return { ok: true, status: res.status, data: data.state };
     }
+    const errMsg = describeHttpFailure(res, data, 'save settings');
+    console.error('[Save Store State Failed]', {
+      status: res.status,
+      code: data?.code,
+      billingIssue: Boolean(data?.billingIssue || res.status === 402),
+      quotaExceeded: Boolean(data?.quotaExceeded || res.status === 429),
+      error: errMsg,
+      keys: Object.keys(stateUpdates),
+    });
     return {
       ok: false,
       status: res.status,
+      code: typeof data?.code === 'string' ? data.code : undefined,
       quotaExceeded: Boolean(data?.quotaExceeded || res.status === 429),
-      error:
-        data?.error ||
-        (res.status === 401
-          ? 'Admin sign-in is required to save settings. Please log in again.'
-          : `Failed to save changes (HTTP ${res.status}).`),
+      billingIssue: Boolean(data?.billingIssue || res.status === 402),
+      error: errMsg,
     };
-  } catch {
-    // Fallback to direct Firestore only on network failure (static hosting)
-    const fallbackOk = await saveStoreStateToFirestore(stateUpdates);
-    if (fallbackOk) {
-      notifyStorefrontSync('store-state');
-      return { ok: true, data: stateUpdates };
-    }
+  } catch (err) {
+    const errMsg = describeNetworkError(err, 'save settings to the server database');
+    console.error('[Save Store State Network Error]', { keys: Object.keys(stateUpdates), err });
     return {
       ok: false,
-      error: 'Unable to reach the server database to save your changes. Please check your connection and try again.',
+      error: errMsg,
     };
   }
 }

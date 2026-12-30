@@ -311,22 +311,21 @@ export const AdminSaleManagerView: React.FC = () => {
     setSaveSuccess(false);
 
     try {
-      // 1. Save all product updates (sale status, prices, order, images)
+      // 1. Save all product updates (sale status, prices, order, images) to server database
       const productsOk = await batchUpdateProducts(localProducts);
+      if (!productsOk) {
+        // batchUpdateProducts already shows the exact error toast; do not fake success.
+        return;
+      }
 
       // 2. Save page settings (title, subtitle, announcement)
       updateSalePageSettings(settings);
-
-      if (productsOk) {
-        setSaveSuccess(true);
-        showToast('All SALE products and settings saved permanently to cloud database!', 'success');
-        setTimeout(() => setSaveSuccess(false), 4000);
-      } else {
-        showToast('Settings saved locally. Server sync pending.', 'info');
-      }
+      setSaveSuccess(true);
+      showToast('All SALE products and settings saved permanently to cloud database!', 'success');
+      setTimeout(() => setSaveSuccess(false), 4000);
     } catch (err: any) {
       console.error('Failed to save SALE settings:', err);
-      showToast('Failed to save changes. Please try again.', 'error');
+      showToast(err?.message || 'Failed to save changes to the server database. Please try again.', 'error');
     } finally {
       setIsSaving(false);
     }

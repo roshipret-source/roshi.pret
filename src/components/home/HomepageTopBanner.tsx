@@ -11,6 +11,8 @@ import { HomepageTopBanner as HomepageTopBannerType } from '../../types';
 import { getResponsiveImageProps } from '../../utils/responsiveImages';
 
 const LOGO_INTRO_SLIDE_ID = '__roshis_logo_intro__';
+const LOGO_INTRO_SLIDE_DURATION_MS = 3000;
+const PROMO_SLIDE_DURATION_MS = 2600;
 const DEFAULT_ROSHIS_LOGO =
   '/uploads/1792342826329_5is5o_WhatsApp_Image_2026-09-30_at_8.jpeg';
 
@@ -137,11 +139,18 @@ export const HomepageTopBanner: React.FC = () => {
     return currentIndex % baseSlides.length;
   }, [isRandomOrder, randomPlaylist, playlistStep, currentIndex, baseSlides.length]);
 
-  // Automatic slide advance every 4 seconds
+  const currentSlide = baseSlides[activeSlideIndex] || baseSlides[0];
+  const isLogoSlideActive = currentSlide.id === LOGO_INTRO_SLIDE_ID;
+
+  // Automatic slide advance: 3s for the first logo intro card only; 2.6s for all other slides
   useEffect(() => {
     if (baseSlides.length <= 1 || isPaused) return;
 
-    const timer = setInterval(() => {
+    const delay = isLogoSlideActive
+      ? LOGO_INTRO_SLIDE_DURATION_MS
+      : PROMO_SLIDE_DURATION_MS;
+
+    const timer = setTimeout(() => {
       if (isRandomOrder) {
         setPlaylistStep((prevStep) => {
           const nextStep = prevStep + 1;
@@ -156,10 +165,10 @@ export const HomepageTopBanner: React.FC = () => {
       } else {
         setCurrentIndex((prev) => (prev + 1) % baseSlides.length);
       }
-    }, 2600);
+    }, delay);
 
-    return () => clearInterval(timer);
-  }, [baseSlides.length, isPaused, isRandomOrder, randomPlaylist]);
+    return () => clearTimeout(timer);
+  }, [baseSlides.length, isPaused, isRandomOrder, randomPlaylist, activeSlideIndex, isLogoSlideActive]);
 
   const nextSlide = () => {
     if (isRandomOrder) {
@@ -308,9 +317,6 @@ export const HomepageTopBanner: React.FC = () => {
       navigate('shop');
     }
   };
-
-  const currentSlide = baseSlides[activeSlideIndex] || baseSlides[0];
-  const isLogoSlideActive = currentSlide.id === LOGO_INTRO_SLIDE_ID;
 
   return (
     <>

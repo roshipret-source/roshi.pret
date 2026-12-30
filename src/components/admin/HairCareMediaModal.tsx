@@ -10,9 +10,8 @@ import {
   MediaUploadProgress,
   getOptimizationSummaryForUrl,
   formatOptimizationNotice,
+  saveStoreStateToServerDetailed,
 } from '../../utils/mediaStorage';
-import { saveStoreStateToFirestore } from '../../services/firebaseStoreService';
-import { getAdminRequestHeaders, notifyStorefrontSync } from '../../utils/adminAuthBridge';
 import {
   X,
   Upload,
@@ -492,7 +491,16 @@ export const HairCareMediaModal: React.FC<HairCareMediaModalProps> = ({
           : s
       );
 
-      // 2. Update React Store Context & localStorage
+      // 2. Save authoritatively to server & Cloud Firestore FIRST (works on Express & Vercel)
+      const saveRes = await saveStoreStateToServerDetailed({
+        hairCareSubcategories: updatedSubcategories,
+      });
+      if (!saveRes.ok) {
+        console.error('[HairCareMediaModal] Save failed:', saveRes);
+        throw new Error(saveRes.error || 'Could not save Hair Care changes to the database.');
+      }
+
+      // 3. Commit to React context once server confirms
       updateHairCareSubcategory(currentSub.id, {
         images: [...activeImages],
         videos: [...activeVideos],
@@ -500,7 +508,6 @@ export const HairCareMediaModal: React.FC<HairCareMediaModalProps> = ({
         tagline: activeTagline || currentSub.tagline,
       });
 
-      // Synchronize matching category in categories array if it exists
       const matchingCategory = categories.find(
         (c) =>
           c.id === currentSub.id ||
@@ -514,30 +521,7 @@ export const HairCareMediaModal: React.FC<HairCareMediaModalProps> = ({
         });
       }
 
-      // 3. Persistent Server API call (writes authoritatively to Firestore + disk mirror)
-      const apiResponse = await fetch('/api/haircare-subcategories', {
-        method: 'POST',
-        credentials: 'include',
-        headers: getAdminRequestHeaders(true),
-        body: JSON.stringify({ subcategories: updatedSubcategories }),
-      });
-
-      if (!apiResponse.ok) {
-        const errorData = await apiResponse.json().catch(() => ({}));
-        throw new Error(errorData.error || `Server responded with status ${apiResponse.status}`);
-      }
-      notifyStorefrontSync('store-state');
-
-      // 4. Direct Cloud Firestore save for authoritative persistent cloud storage
-      const firestoreSuccess = await saveStoreStateToFirestore({
-        hairCareSubcategories: updatedSubcategories,
-      });
-
-      if (!firestoreSuccess) {
-        console.warn('Direct Firestore save returned false; server backup is active.');
-      }
-
-      // 5. Success confirmation
+      // 4. Success confirmation
       setHasUnsavedChanges(false);
       const successMessage = `Hair Care: "${currentSub.name}" saved permanently! All ${activeImages.length} photo(s) and ${activeVideos.length} video(s) are stored safely.`;
       setStatusMessage({ type: 'success', text: successMessage });

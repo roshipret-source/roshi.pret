@@ -37,10 +37,10 @@ let firebaseApp: FirebaseApp | null = null;
 let firestoreDb: Firestore | null = null;
 let firebaseStorage: FirebaseStorage | null = null;
 
-// Quota protection & TTL caching to respect Firestore free-tier read/write limits
+// Quota protection (NO multi-minute stale TTL caching — reads always reflect live Firestore state)
 const FIRESTORE_QUOTA_COOLDOWN_MS = 15 * 60 * 1000; // 15 minutes
-const CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
-const MEDIA_MISS_TTL_MS = 10 * 60 * 1000; // 10 minutes
+const CACHE_TTL_MS = 0; // Disabled: never serve stale cached catalog/settings after updates or logout
+const MEDIA_MISS_TTL_MS = 60 * 1000; // Short 1-minute miss cache only for nonexistent media IDs
 
 let firestoreQuotaCooldownUntil = 0;
 let lastQuotaWarningAt = 0;
@@ -52,6 +52,121 @@ let cachedProductsCatalog: { data: any[] | null; expiresAt: number } | null = nu
 let inflightProductsPromise: Promise<any[] | null> | null = null;
 
 const mediaLookupMissCache = new Map<string, number>();
+
+export type FirebaseOperationType = 'create' | 'update' | 'delete' | 'list' | 'get' | 'write' | 'upload';
+
+export interface ClassifiedFirebaseError {
+  category: 'billing' | 'quota' | 'permission' | 'storage' | 'size' | 'network' | 'unknown';
+  code: string;
+  quotaExceeded: boolean;
+  billingIssue: boolean;
+  storageIssue: boolean;
+  message: string;
+  rawMessage: string;
+}
+
+export function getFirebaseUpgradeLink(): string {
+  const projectId = firebaseAppletConfig.projectId || '';
+  const dbId = firebaseAppletConfig.firestoreDatabaseId || '(default)';
+  return projectId
+    ? `https://console.firebase.google.com/project/${projectId}/firestore/databases/${dbId}/data?openUpgradeDialog=true`
+    : 'https://firebase.google.com/pricing#cloud-firestore';
+}
+
+export function classifyFirebaseError(
+  err: unknown,
+  operationType: FirebaseOperationType,
+  path: string
+): ClassifiedFirebaseError {
+  const anyErr = err as { code?: string; message?: string; name?: string } | null;
+  const code = String(anyErr?.code || '').toLowerCase();
+  const rawMessage = anyErr?.message ? String(anyErr.message) : String(err || 'Unknown Firebase error');
+  const lower = `${code} ${rawMessage}`.toLowerCase();
+
+  const billingIssue =
+    lower.includes('billing') ||
+    lower.includes('blaze') ||
+    lower.includes('payment required') ||
+    lower.includes('account disabled') ||
+    lower.includes('cloud billing') ||
+    lower.includes('upgrade your project') ||
+    lower.includes('billing-not-enabled');
+
+  const quotaExceeded =
+    code === 'resource-exhausted' ||
+    code === 'storage/quota-exceeded' ||
+    lower.includes('quota limit exceeded') ||
+    lower.includes('quota exceeded') ||
+    lower.includes('free daily read units') ||
+    lower.includes('free daily write units') ||
+    lower.includes('free daily');
+
+  const storageIssue = code.startsWith('storage/') || operationType === 'upload';
+  const permissionDenied =
+    code === 'permission-denied' ||
+    code === 'unauthenticated' ||
+    code === 'storage/unauthorized' ||
+    code === 'storage/unauthenticated' ||
+    lower.includes('missing or insufficient permissions') ||
+    lower.includes('permission denied');
+
+  const sizeExceeded =
+    lower.includes('exceeds the maximum allowed size') ||
+    lower.includes('payload is too large') ||
+    lower.includes('1 mb');
+
+  const networkIssue =
+    code === 'unavailable' ||
+    code === 'deadline-exceeded' ||
+    lower.includes('client is offline') ||
+    lower.includes('timed out') ||
+    lower.includes('network');
+
+  let category: ClassifiedFirebaseError['category'] = 'unknown';
+  let message = `Firebase ${operationType} failed on "${path}": ${rawMessage}`;
+
+  if (billingIssue) {
+    category = 'billing';
+    message = `Firebase billing issue blocked this save (${code || 'billing'}): ${rawMessage}. Please check your Firebase project billing / Blaze plan status.`;
+  } else if (quotaExceeded) {
+    category = 'quota';
+    message = `Firebase daily quota limit reached (${code || 'resource-exhausted'}). Changes were NOT saved. Quota resets at midnight Pacific — or upgrade your database at ${getFirebaseUpgradeLink()}`;
+  } else if (permissionDenied) {
+    category = 'permission';
+    message = `Firebase permission denied (${code || 'permission-denied'}) while accessing "${path}". Please verify Firestore/Storage security rules.`;
+  } else if (sizeExceeded) {
+    category = 'size';
+    message = `Data exceeds the Firebase 1 MB single-document limit on "${path}". Please upload large images/videos as files instead of embedding raw base64 data.`;
+  } else if (storageIssue) {
+    category = 'storage';
+    message = `Firebase Storage error (${code || 'storage'}): ${rawMessage}. Please verify Storage bucket permissions and billing status.`;
+  } else if (networkIssue) {
+    category = 'network';
+    message = `Firebase could not be reached (${code || 'unavailable'}): ${rawMessage}. Your edits were not saved — please check your connection and retry.`;
+  }
+
+  const structuredLog = {
+    error: rawMessage,
+    code: code || 'unknown',
+    category,
+    operationType,
+    path,
+    projectId: firebaseAppletConfig.projectId,
+    databaseId: firebaseAppletConfig.firestoreDatabaseId || '(default)',
+    timestamp: new Date().toISOString(),
+  };
+  console.error('[Firebase Error]', JSON.stringify(structuredLog));
+
+  return {
+    category,
+    code: code || 'unknown',
+    quotaExceeded,
+    billingIssue,
+    storageIssue,
+    message,
+    rawMessage,
+  };
+}
 
 export function isFirestoreQuotaError(err: unknown): boolean {
   if (!err || typeof err !== 'object') {
@@ -80,8 +195,8 @@ export function markFirestoreQuotaExceeded(err: unknown, context: string): boole
   firestoreQuotaCooldownUntil = now + FIRESTORE_QUOTA_COOLDOWN_MS;
   if (now - lastQuotaWarningAt > 60_000) {
     lastQuotaWarningAt = now;
-    console.warn(
-      `Firestore daily free-tier quota exceeded during ${context}; pausing Firestore requests for 15 minutes and serving from local storage/disk fallback.`
+    console.error(
+      `[Firebase Quota] Daily free-tier quota exceeded during ${context}; pausing Firestore calls for 15 minutes. Upgrade link: ${getFirebaseUpgradeLink()}`
     );
   }
   return true;
@@ -222,7 +337,12 @@ export async function uploadMediaToFirebaseStorage(
         if (settled) return;
         settled = true;
         clearTimers();
-        reject(err);
+        const classified = classifyFirebaseError(err, 'upload', objectPath);
+        const enrichedErr = new Error(classified.message) as Error & { code?: string; billingIssue?: boolean; quotaExceeded?: boolean };
+        enrichedErr.code = classified.code;
+        enrichedErr.billingIssue = classified.billingIssue;
+        enrichedErr.quotaExceeded = classified.quotaExceeded;
+        reject(enrichedErr);
       },
       async () => {
         if (settled) return;
@@ -240,7 +360,12 @@ export async function uploadMediaToFirebaseStorage(
             sizeBytes: fileOrBlob.size,
           });
         } catch (urlErr) {
-          reject(urlErr);
+          const classified = classifyFirebaseError(urlErr, 'upload', objectPath);
+          const enrichedErr = new Error(classified.message) as Error & { code?: string; billingIssue?: boolean; quotaExceeded?: boolean };
+          enrichedErr.code = classified.code;
+          enrichedErr.billingIssue = classified.billingIssue;
+          enrichedErr.quotaExceeded = classified.quotaExceeded;
+          reject(enrichedErr);
         }
       }
     );
@@ -322,7 +447,19 @@ export function deepCleanFirestoreData<T>(val: T): T {
 export interface FirestoreWriteResult {
   ok: boolean;
   error?: string;
+  code?: string;
   quotaExceeded?: boolean;
+  billingIssue?: boolean;
+}
+
+export interface FirestoreStateReadResult {
+  ok: boolean;
+  state: Record<string, any> | null;
+  missing?: boolean;
+  code?: string;
+  quotaExceeded?: boolean;
+  billingIssue?: boolean;
+  error?: string;
 }
 
 export function invalidateFirestoreCaches(): void {
@@ -333,7 +470,8 @@ export function invalidateFirestoreCaches(): void {
 }
 
 /**
- * Saves global store state slices to Firestore with explicit confirmation status
+ * Saves global store state slices to Firestore with explicit confirmation status,
+ * 1 MB document size check, and structured billing/quota/permission error logging.
  */
 export async function saveStoreStateToFirestoreDetailed(
   stateUpdates: Record<string, any>,
@@ -346,40 +484,43 @@ export async function saveStoreStateToFirestoreDetailed(
     return {
       ok: false,
       quotaExceeded: true,
-      error: 'Database daily free-tier quota limit reached. Please retry after quota resets (midnight Pacific).',
+      code: 'resource-exhausted',
+      error: `Firebase daily quota limit reached. Changes were NOT saved. Upgrade or wait until midnight Pacific: ${getFirebaseUpgradeLink()}`,
     };
   }
 
   try {
-    const db = getFirestoreDb();
-    const storeStateDocRef = doc(db, 'store_state', 'main');
-
     // Deep clean any undefined values anywhere in nested structures before writing to Firestore
     const cleaned = deepCleanFirestoreData(stateUpdates);
     cleaned.updatedAt = new Date().toISOString();
 
-    if (replaceDocument) {
-      await setDoc(storeStateDocRef, cleaned);
-      cachedStoreState = { data: cleaned, expiresAt: Date.now() + CACHE_TTL_MS };
-    } else {
-      await setDoc(storeStateDocRef, cleaned, { merge: true });
-      cachedStoreState = {
-        data: { ...(cachedStoreState?.data || {}), ...cleaned },
-        expiresAt: Date.now() + CACHE_TTL_MS,
-      };
+    const payloadBytes = getUtf8ByteLength(JSON.stringify(cleaned));
+    if (payloadBytes > FIRESTORE_MAX_DOC_BYTES) {
+      const sizeKb = Math.round(payloadBytes / 1024);
+      const errMsg = `Store settings payload (${sizeKb} KB) exceeds the Firebase 1 MB document limit. Please upload images/videos as files instead of embedding raw base64 data.`;
+      console.error('[Firebase Error] size limit exceeded on store_state/main:', sizeKb, 'KB');
+      return { ok: false, code: 'document-too-large', error: errMsg };
     }
+
+    const db = getFirestoreDb();
+    const storeStateDocRef = doc(db, 'store_state', 'main');
+
+    if (replaceDocument) {
+      await withFirestoreOpTimeout(setDoc(storeStateDocRef, cleaned), 'Saving store state to database');
+    } else {
+      await withFirestoreOpTimeout(setDoc(storeStateDocRef, cleaned, { merge: true }), 'Saving store state to database');
+    }
+    invalidateFirestoreCaches();
     return { ok: true };
   } catch (err: any) {
-    const quota = markFirestoreQuotaExceeded(err, 'saveStoreState');
-    if (!quota) {
-      console.warn('Failed to save store state to Firestore:', err);
-    }
+    markFirestoreQuotaExceeded(err, 'saveStoreState');
+    const classified = classifyFirebaseError(err, 'write', 'store_state/main');
     return {
       ok: false,
-      quotaExceeded: quota,
-      error: quota
-        ? 'Database daily free-tier quota limit reached. Please retry after quota resets (midnight Pacific).'
-        : err?.message || 'Failed to save store state to database.',
+      code: classified.code,
+      quotaExceeded: classified.quotaExceeded,
+      billingIssue: classified.billingIssue,
+      error: classified.message,
     };
   }
 }
@@ -396,49 +537,94 @@ export async function saveStoreStateToFirestore(
 }
 
 /**
- * Retrieves the global persistent store state from Cloud Firestore (with optional forceRefresh to bypass TTL cache)
+ * Always reads fresh store_state/main from Firestore and distinguishes missing docs from errors.
  */
-export async function getStoreStateFromFirestore(forceRefresh = false): Promise<Record<string, any> | null> {
-  const now = Date.now();
-  if (!forceRefresh && cachedStoreState && now < cachedStoreState.expiresAt) {
-    return cachedStoreState.data;
-  }
+export async function getStoreStateFromFirestoreDetailed(): Promise<FirestoreStateReadResult> {
   if (isFirestoreQuotaActive()) {
-    return cachedStoreState?.data || null;
+    return {
+      ok: false,
+      state: null,
+      code: 'resource-exhausted',
+      quotaExceeded: true,
+      error: `Firebase daily quota limit reached. Upgrade or wait until midnight Pacific: ${getFirebaseUpgradeLink()}`,
+    };
   }
-  if (!forceRefresh && inflightStoreStatePromise) {
+  try {
+    const db = getFirestoreDb();
+    const storeStateDocRef = doc(db, 'store_state', 'main');
+    const snapshot = await withFirestoreOpTimeout(getDoc(storeStateDocRef), 'Reading store state from database');
+    if (!snapshot.exists()) {
+      return { ok: true, state: null, missing: true };
+    }
+    return { ok: true, state: snapshot.data() || {}, missing: false };
+  } catch (err: any) {
+    markFirestoreQuotaExceeded(err, 'getStoreState');
+    const classified = classifyFirebaseError(err, 'get', 'store_state/main');
+    return {
+      ok: false,
+      state: null,
+      code: classified.code,
+      quotaExceeded: classified.quotaExceeded,
+      billingIssue: classified.billingIssue,
+      error: classified.message,
+    };
+  }
+}
+
+/**
+ * Retrieves the global persistent store state fresh from Cloud Firestore (no stale TTL caching)
+ */
+export async function getStoreStateFromFirestore(_forceRefresh = true): Promise<Record<string, any> | null> {
+  if (inflightStoreStatePromise && !_forceRefresh) {
     return inflightStoreStatePromise;
   }
-
   const fetchPromise = (async () => {
     try {
-      const db = getFirestoreDb();
-      const storeStateDocRef = doc(db, 'store_state', 'main');
-      const snapshot = await getDoc(storeStateDocRef);
-      const data = snapshot.exists() ? snapshot.data() : null;
-      cachedStoreState = { data, expiresAt: Date.now() + CACHE_TTL_MS };
-      return data;
-    } catch (err) {
-      if (!markFirestoreQuotaExceeded(err, 'getStoreState')) {
-        console.warn('Failed to retrieve store state from Firestore:', err);
-      }
-      return cachedStoreState?.data || null;
+      const result = await getStoreStateFromFirestoreDetailed();
+      return result.ok ? result.state : null;
     } finally {
-      if (!forceRefresh) {
-        inflightStoreStatePromise = null;
-      }
+      inflightStoreStatePromise = null;
     }
   })();
-
-  if (!forceRefresh) {
-    inflightStoreStatePromise = fetchPromise;
-  }
+  inflightStoreStatePromise = fetchPromise;
   return fetchPromise;
 }
 
 // -------------------------------------------------------------
 // Persistent Products Catalog in Cloud Firestore
 // -------------------------------------------------------------
+
+const FIRESTORE_PRODUCTS_TIMEOUT_MS = 10000;
+const FIRESTORE_MAX_DOC_BYTES = 980 * 1024; // Safety margin below Firestore's 1 MiB document limit
+
+async function withFirestoreOpTimeout<T>(promise: Promise<T>, label: string, ms = FIRESTORE_PRODUCTS_TIMEOUT_MS): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} timed out. Please check your connection and try again.`)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+function getUtf8ByteLength(value: string): number {
+  if (typeof Buffer !== 'undefined' && typeof Buffer.byteLength === 'function') {
+    return Buffer.byteLength(value, 'utf-8');
+  }
+  return new TextEncoder().encode(value).length;
+}
+
+export interface FirestoreProductsReadResult {
+  ok: boolean;
+  products: any[] | null;
+  missing?: boolean;
+  quotaExceeded?: boolean;
+  error?: string;
+}
 
 export async function saveProductsToFirestoreDetailed(products: any[]): Promise<FirestoreWriteResult> {
   if (!Array.isArray(products)) {
@@ -453,27 +639,35 @@ export async function saveProductsToFirestoreDetailed(products: any[]): Promise<
   }
 
   try {
-    const db = getFirestoreDb();
-    const catalogDocRef = doc(db, 'store_state', 'products_catalog');
     const cleanedProducts = deepCleanFirestoreData(products);
-    await setDoc(catalogDocRef, {
+    const payload = {
       products: cleanedProducts,
       count: cleanedProducts.length,
       updatedAt: new Date().toISOString(),
-    });
-    cachedProductsCatalog = { data: cleanedProducts, expiresAt: Date.now() + CACHE_TTL_MS };
+    };
+    const payloadBytes = getUtf8ByteLength(JSON.stringify(payload));
+    if (payloadBytes > FIRESTORE_MAX_DOC_BYTES) {
+      const sizeKb = Math.round(payloadBytes / 1024);
+      return {
+        ok: false,
+        error: `Catalog size (${sizeKb} KB) exceeds the database 1 MB single-document limit. Please upload product images/videos instead of embedding raw base64 data, or reduce oversized entries.`,
+      };
+    }
+
+    const db = getFirestoreDb();
+    const catalogDocRef = doc(db, 'store_state', 'products_catalog');
+    await withFirestoreOpTimeout(setDoc(catalogDocRef, payload), 'Saving products to database');
+    invalidateFirestoreCaches();
     return { ok: true };
   } catch (err: any) {
-    const quota = markFirestoreQuotaExceeded(err, 'saveProducts');
-    if (!quota) {
-      console.warn('Failed to save products to Firestore:', err);
-    }
+    markFirestoreQuotaExceeded(err, 'saveProducts');
+    const classified = classifyFirebaseError(err, 'write', 'store_state/products_catalog');
     return {
       ok: false,
-      quotaExceeded: quota,
-      error: quota
-        ? 'Database daily free-tier quota limit reached. Please retry after quota resets (midnight Pacific).'
-        : err?.message || 'Failed to save products to database.',
+      code: classified.code,
+      quotaExceeded: classified.quotaExceeded,
+      billingIssue: classified.billingIssue,
+      error: classified.message,
     };
   }
 }
@@ -483,48 +677,56 @@ export async function saveProductsToFirestore(products: any[]): Promise<boolean>
   return result.ok;
 }
 
-export async function getProductsFromFirestore(forceRefresh = false): Promise<any[] | null> {
-  const now = Date.now();
-  if (!forceRefresh && cachedProductsCatalog && now < cachedProductsCatalog.expiresAt) {
-    return cachedProductsCatalog.data;
-  }
+export async function getProductsFromFirestoreDetailed(_forceRefresh = true): Promise<FirestoreProductsReadResult> {
   if (isFirestoreQuotaActive()) {
-    return cachedProductsCatalog?.data || null;
+    return {
+      ok: false,
+      products: null,
+      quotaExceeded: true,
+      error: `Firebase daily quota limit reached. Upgrade or wait until midnight Pacific: ${getFirebaseUpgradeLink()}`,
+    };
   }
-  if (!forceRefresh && inflightProductsPromise) {
+
+  try {
+    const db = getFirestoreDb();
+    const catalogDocRef = doc(db, 'store_state', 'products_catalog');
+    const snapshot = await withFirestoreOpTimeout(getDoc(catalogDocRef), 'Reading products from database');
+
+    if (!snapshot.exists()) {
+      return { ok: true, products: null, missing: true };
+    }
+    const data = snapshot.data();
+    if (Array.isArray(data?.products)) {
+      return { ok: true, products: data.products, missing: false };
+    }
+    return { ok: true, products: null, missing: true };
+  } catch (err: any) {
+    markFirestoreQuotaExceeded(err, 'getProducts');
+    const classified = classifyFirebaseError(err, 'get', 'store_state/products_catalog');
+    return {
+      ok: false,
+      products: null,
+      quotaExceeded: classified.quotaExceeded,
+      error: classified.message,
+    };
+  }
+}
+
+export async function getProductsFromFirestore(_forceRefresh = true): Promise<any[] | null> {
+  if (inflightProductsPromise && !_forceRefresh) {
     return inflightProductsPromise;
   }
 
   const fetchPromise = (async () => {
     try {
-      const db = getFirestoreDb();
-      const catalogDocRef = doc(db, 'store_state', 'products_catalog');
-      const snapshot = await getDoc(catalogDocRef);
-
-      let loaded: any[] | null = null;
-      if (snapshot.exists()) {
-        const data = snapshot.data();
-        if (Array.isArray(data.products)) {
-          loaded = data.products;
-        }
-      }
-      cachedProductsCatalog = { data: loaded, expiresAt: Date.now() + CACHE_TTL_MS };
-      return loaded;
-    } catch (err) {
-      if (!markFirestoreQuotaExceeded(err, 'getProducts')) {
-        console.warn('Failed to load products from Firestore:', err);
-      }
-      return cachedProductsCatalog?.data || null;
+      const result = await getProductsFromFirestoreDetailed(true);
+      return result.ok ? result.products : null;
     } finally {
-      if (!forceRefresh) {
-        inflightProductsPromise = null;
-      }
+      inflightProductsPromise = null;
     }
   })();
 
-  if (!forceRefresh) {
-    inflightProductsPromise = fetchPromise;
-  }
+  inflightProductsPromise = fetchPromise;
   return fetchPromise;
 }
 

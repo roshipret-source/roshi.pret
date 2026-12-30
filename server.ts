@@ -36,12 +36,15 @@ import {
   saveStoreStateToFirestore,
   saveStoreStateToFirestoreDetailed,
   getStoreStateFromFirestore,
+  getStoreStateFromFirestoreDetailed,
   saveProductsToFirestore,
   saveProductsToFirestoreDetailed,
   getProductsFromFirestore,
+  getProductsFromFirestoreDetailed,
   invalidateFirestoreCaches,
   saveMediaToFirestore,
   getMediaFromFirestore,
+  classifyFirebaseError,
   verifyFirestoreConnection,
   isFirestoreQuotaActive,
 } from './src/services/firebaseStoreService';
@@ -624,7 +627,7 @@ app.post('/api/upload', async (req, res) => {
       });
     }
 
-    // Await replication permanently to Cloud Firestore
+    // Await replication permanently to Cloud Firestore (fail loudly on billing/quota/permission errors)
     const cleanMediaId = uniqueFileName.replace(/[^a-zA-Z0-9_-]/g, '_');
     const base64Data = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
     try {
@@ -637,12 +640,21 @@ app.post('/api/upload', async (req, res) => {
         entityId,
       });
     } catch (fsErr: any) {
-      console.warn('Firestore primary upload save warning (disk saved):', fsErr?.message || fsErr);
+      const classified = classifyFirebaseError(fsErr, 'upload', `media_assets/${cleanMediaId}`);
+      const status = classified.quotaExceeded ? 429 : classified.category === 'permission' ? 403 : 503;
+      return res.status(status).json({
+        success: false,
+        code: classified.code,
+        quotaExceeded: classified.quotaExceeded,
+        billingIssue: classified.billingIssue,
+        error: classified.message,
+      });
     }
 
     return res.json({
       success: true,
       url: savedUrl,
+      cloudUrl: `/api/media/${encodeURIComponent(cleanMediaId)}`,
       fileName: uniqueFileName,
       sizeBytes,
       uploadedAt: new Date().toISOString(),
@@ -743,7 +755,7 @@ app.post('/api/upload-raw', (req, res) => {
           });
         }
 
-        // Await replication to Cloud Firestore before responding
+        // Await replication to Cloud Firestore before responding (fail loudly on billing/quota/permission errors)
         const cleanMediaId = uniqueFileName.replace(/[^a-zA-Z0-9_-]/g, '_');
         try {
           const fileBuf = await fs.promises.readFile(filePath);
@@ -756,12 +768,21 @@ app.post('/api/upload-raw', (req, res) => {
             entityId: (req.query.entityId as string) || undefined,
           });
         } catch (fsErr: any) {
-          console.warn('Firestore raw stream sync warning (disk saved):', fsErr?.message || fsErr);
+          const classified = classifyFirebaseError(fsErr, 'upload', `media_assets/${cleanMediaId}`);
+          const status = classified.quotaExceeded ? 429 : classified.category === 'permission' ? 403 : 503;
+          return res.status(status).json({
+            success: false,
+            code: classified.code,
+            quotaExceeded: classified.quotaExceeded,
+            billingIssue: classified.billingIssue,
+            error: classified.message,
+          });
         }
 
         return res.json({
           success: true,
           url: permanentUrl,
+          cloudUrl: `/api/media/${encodeURIComponent(cleanMediaId)}`,
           fileName: uniqueFileName,
           sizeBytes: stats.size,
           uploadedAt: new Date().toISOString(),
@@ -850,19 +871,54 @@ app.post('/api/media-registry', (req, res) => {
 
 async function readAuthoritativeProducts(forceRefresh = true): Promise<{ products: any[]; source: 'firestore' | 'disk' }> {
   try {
-    const fromFirestore = await withTimeout(getProductsFromFirestore(forceRefresh), 8000, 'Firestore products read');
-    if (Array.isArray(fromFirestore)) {
+    const result = await withTimeout(getProductsFromFirestoreDetailed(forceRefresh), 10000, 'Firestore products read');
+    if (result.ok && Array.isArray(result.products)) {
       try {
-        atomicWriteJsonSync(productsFilePath, fromFirestore);
+        atomicWriteJsonSync(productsFilePath, result.products);
       } catch (diskErr) {
         console.warn('Products disk mirror notice:', diskErr);
       }
-      return { products: fromFirestore, source: 'firestore' };
+      return { products: result.products, source: 'firestore' };
+    }
+    if (!result.ok) {
+      console.warn('Firestore products fetch warning:', result.error);
     }
   } catch (e: any) {
     console.warn('Firestore products fetch warning:', e?.message || e);
   }
   return { products: getPersistedProducts(), source: 'disk' };
+}
+
+/**
+ * Authoritative read for mutations (POST single product, PUT, DELETE).
+ * Fails closed when Firestore cannot be read so a stale local uploads/products.json
+ * can NEVER overwrite newer products stored in Cloud Firestore.
+ */
+async function readProductsForMutation(): Promise<
+  { ok: true; products: any[] } | { ok: false; status: number; quotaExceeded?: boolean; error: string }
+> {
+  try {
+    const result = await withTimeout(getProductsFromFirestoreDetailed(true), 10000, 'Firestore products read');
+    if (!result.ok) {
+      return {
+        ok: false,
+        status: result.quotaExceeded ? 429 : 503,
+        quotaExceeded: Boolean(result.quotaExceeded),
+        error: result.error || 'Unable to reach the database to load the current product catalog. Your change was not saved to prevent data loss.',
+      };
+    }
+    if (Array.isArray(result.products)) {
+      return { ok: true, products: result.products };
+    }
+    // Document genuinely does not exist yet in Firestore — initialize safely from disk
+    return { ok: true, products: getPersistedProducts() };
+  } catch (err: any) {
+    return {
+      ok: false,
+      status: 503,
+      error: err?.message || 'Unable to read current products from the database. Please try again.',
+    };
+  }
 }
 
 // Permanent products catalog endpoints backed by Cloud Firestore
@@ -883,15 +939,25 @@ app.post('/api/products', async (req, res) => {
   try {
     const { products, product } = req.body || {};
     let nextCatalog: any[];
+    let targetProductId: string | undefined;
 
     if (Array.isArray(products)) {
       nextCatalog = products.map((p: any) => sanitizeProductMedia(p));
     } else if (product && typeof product === 'object') {
-      const { products: currentCatalog } = await readAuthoritativeProducts(true);
-      const sanitized = sanitizeProductMedia(product);
-      if (!sanitized.id || typeof sanitized.id !== 'string') {
-        sanitized.id = `prod-${Date.now().toString(36)}`;
+      const currentRead = await readProductsForMutation();
+      if (!currentRead.ok) {
+        return res.status(currentRead.status).json({
+          success: false,
+          quotaExceeded: Boolean(currentRead.quotaExceeded),
+          error: currentRead.error,
+        });
       }
+      const currentCatalog = currentRead.products;
+      const sanitized = sanitizeProductMedia(product);
+      if (!sanitized.id || typeof sanitized.id !== 'string' || !sanitized.id.trim()) {
+        sanitized.id = `prod-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+      }
+      targetProductId = sanitized.id;
       const existingIdx = currentCatalog.findIndex((p: any) => p.id === sanitized.id);
       if (existingIdx >= 0) {
         nextCatalog = [...currentCatalog];
@@ -905,7 +971,7 @@ app.post('/api/products', async (req, res) => {
 
     const fsResult = await withTimeout(
       saveProductsToFirestoreDetailed(nextCatalog),
-      10000,
+      12000,
       'Firestore products save'
     );
     if (!fsResult.ok) {
@@ -923,7 +989,9 @@ app.post('/api/products', async (req, res) => {
       success: true,
       count: nextCatalog.length,
       products: nextCatalog,
-      savedProduct: product && typeof product === 'object' ? nextCatalog.find((p: any) => p.id === product.id) || nextCatalog[0] : undefined,
+      savedProduct: targetProductId
+        ? nextCatalog.find((p: any) => p.id === targetProductId) || nextCatalog[0]
+        : undefined,
       savedAt: new Date().toISOString(),
     });
   } catch (err: any) {
@@ -946,10 +1014,22 @@ app.put('/api/products/:id', async (req, res) => {
       return res.status(400).json({ success: false, error: 'Valid product update object is required' });
     }
 
-    const { products: currentCatalog } = await readAuthoritativeProducts(true);
+    const currentRead = await readProductsForMutation();
+    if (!currentRead.ok) {
+      return res.status(currentRead.status).json({
+        success: false,
+        quotaExceeded: Boolean(currentRead.quotaExceeded),
+        error: currentRead.error,
+      });
+    }
+    const currentCatalog = currentRead.products;
     const idx = currentCatalog.findIndex((p: any) => p.id === id);
     if (idx === -1) {
-      return res.status(404).json({ success: false, error: 'Product not found in database.' });
+      return res.status(404).json({
+        success: false,
+        error: 'Product not found in database (it may have been deleted from another device).',
+        products: currentCatalog,
+      });
     }
 
     const updated = sanitizeProductMedia({ ...currentCatalog[idx], ...updates, id });
@@ -958,7 +1038,7 @@ app.put('/api/products/:id', async (req, res) => {
 
     const fsResult = await withTimeout(
       saveProductsToFirestoreDetailed(nextCatalog),
-      10000,
+      12000,
       'Firestore product update'
     );
     if (!fsResult.ok) {
@@ -993,12 +1073,28 @@ app.delete('/api/products/:id', async (req, res) => {
 
   try {
     const { id } = req.params;
-    const { products: currentCatalog } = await readAuthoritativeProducts(true);
+    const currentRead = await readProductsForMutation();
+    if (!currentRead.ok) {
+      return res.status(currentRead.status).json({
+        success: false,
+        quotaExceeded: Boolean(currentRead.quotaExceeded),
+        error: currentRead.error,
+      });
+    }
+    const currentCatalog = currentRead.products;
+    const exists = currentCatalog.some((p: any) => p.id === id);
+    if (!exists) {
+      return res.status(404).json({
+        success: false,
+        error: 'Product not found in database (it may have already been deleted).',
+        products: currentCatalog,
+      });
+    }
     const nextCatalog = currentCatalog.filter((p: any) => p.id !== id);
 
     const fsResult = await withTimeout(
       saveProductsToFirestoreDetailed(nextCatalog),
-      10000,
+      12000,
       'Firestore product delete'
     );
     if (!fsResult.ok) {
@@ -1014,6 +1110,7 @@ app.delete('/api/products/:id', async (req, res) => {
     invalidateFirestoreCaches();
     return res.json({
       success: true,
+      deletedId: id,
       products: nextCatalog,
       count: nextCatalog.length,
       savedAt: new Date().toISOString(),
@@ -1520,37 +1617,19 @@ function savePersistedStoreState(
   return cleanedMerged;
 }
 
-async function readAuthoritativeStoreState(forceRefresh = true): Promise<{ state: Record<string, any>; source: 'firestore' | 'disk' }> {
-  const diskState = getPersistedStoreState();
+async function readAuthoritativeStoreState(_forceRefresh = true): Promise<{ state: Record<string, any>; source: 'firestore' | 'disk' }> {
   try {
-    const fromFirestore = await withTimeout(
-      getStoreStateFromFirestore(forceRefresh),
-      8000,
+    const result = await withTimeout(
+      getStoreStateFromFirestoreDetailed(),
+      10000,
       'Firestore store-state read'
     );
-    if (fromFirestore && typeof fromFirestore === 'object') {
-      const merged: Record<string, any> = { ...diskState, ...fromFirestore };
-      if (diskState.storeSettings || fromFirestore.storeSettings) {
-        const diskSettings =
-          diskState.storeSettings && typeof diskState.storeSettings === 'object' ? diskState.storeSettings : {};
-        const fsSettings =
-          fromFirestore.storeSettings && typeof fromFirestore.storeSettings === 'object' ? fromFirestore.storeSettings : {};
-        merged.storeSettings = normalizePaymentAndShippingSettings({
-          ...diskSettings,
-          ...fsSettings,
-          socialLinks: {
-            ...(diskSettings.socialLinks && typeof diskSettings.socialLinks === 'object' ? diskSettings.socialLinks : {}),
-            ...(fsSettings.socialLinks && typeof fsSettings.socialLinks === 'object' ? fsSettings.socialLinks : {}),
-          },
-          categoryVisuals: {
-            ...(diskSettings.categoryVisuals && typeof diskSettings.categoryVisuals === 'object' ? diskSettings.categoryVisuals : {}),
-            ...(fsSettings.categoryVisuals && typeof fsSettings.categoryVisuals === 'object' ? fsSettings.categoryVisuals : {}),
-          },
-        });
-      } else {
-        merged.storeSettings = normalizePaymentAndShippingSettings(merged.storeSettings);
-      }
-      const sanitizedState = sanitizeStoreStateRepresentativeImages(merged);
+    if (result.ok && result.state && typeof result.state === 'object') {
+      const authoritative: Record<string, any> = {
+        ...result.state,
+        storeSettings: normalizePaymentAndShippingSettings(result.state.storeSettings),
+      };
+      const sanitizedState = sanitizeStoreStateRepresentativeImages(authoritative);
       try {
         atomicWriteJsonSync(storeStateFilePath, sanitizedState);
       } catch (diskErr) {
@@ -1558,14 +1637,71 @@ async function readAuthoritativeStoreState(forceRefresh = true): Promise<{ state
       }
       return { state: sanitizedState, source: 'firestore' };
     }
+    if (!result.ok) {
+      console.error('[Store State Read Failed]', result.code || 'unknown', result.error);
+    }
   } catch (e: any) {
-    console.warn('Firestore store-state fetch notice:', e?.message || e);
+    console.error('[Store State Read Exception]', e?.message || e);
   }
+  const diskState = getPersistedStoreState();
   const normalizedDisk = {
     ...diskState,
     storeSettings: normalizePaymentAndShippingSettings(diskState.storeSettings),
   };
   return { state: sanitizeStoreStateRepresentativeImages(normalizedDisk), source: 'disk' };
+}
+
+async function readStoreStateForMutation(): Promise<
+  | { ok: true; state: Record<string, any> }
+  | { ok: false; status: number; code?: string; quotaExceeded?: boolean; billingIssue?: boolean; error: string }
+> {
+  try {
+    const result = await withTimeout(
+      getStoreStateFromFirestoreDetailed(),
+      10000,
+      'Firestore store-state read'
+    );
+    if (!result.ok) {
+      return {
+        ok: false,
+        status: result.quotaExceeded ? 429 : result.code === 'permission-denied' ? 403 : 503,
+        code: result.code,
+        quotaExceeded: Boolean(result.quotaExceeded),
+        billingIssue: Boolean(result.billingIssue),
+        error:
+          result.error ||
+          'Unable to reach Firebase to read current store state. Your change was NOT saved to prevent overwriting existing data.',
+      };
+    }
+    if (result.state && typeof result.state === 'object') {
+      return {
+        ok: true,
+        state: {
+          ...result.state,
+          storeSettings: normalizePaymentAndShippingSettings(result.state.storeSettings),
+        },
+      };
+    }
+    // Document truly does not exist yet in Firestore
+    const diskState = getPersistedStoreState();
+    return {
+      ok: true,
+      state: {
+        ...diskState,
+        storeSettings: normalizePaymentAndShippingSettings(diskState.storeSettings),
+      },
+    };
+  } catch (err: any) {
+    const classified = classifyFirebaseError(err, 'get', 'store_state/main');
+    return {
+      ok: false,
+      status: classified.quotaExceeded ? 429 : classified.category === 'permission' ? 403 : 503,
+      code: classified.code,
+      quotaExceeded: classified.quotaExceeded,
+      billingIssue: classified.billingIssue,
+      error: classified.message,
+    };
+  }
 }
 
 // Store State Endpoints backed by Cloud Firestore
@@ -1575,6 +1711,7 @@ app.get('/api/store-state', async (_req, res) => {
     const { state, source } = await readAuthoritativeStoreState(true);
     return res.json({ success: true, state, source });
   } catch (err: any) {
+    console.error('[GET /api/store-state]', err);
     return res.status(500).json({ success: false, error: err.message || 'Failed to fetch store state' });
   }
 });
@@ -1600,7 +1737,18 @@ app.post('/api/store-state', async (req, res) => {
       return;
     }
 
-    const { state: authoritativeBase } = await readAuthoritativeStoreState(true);
+    // Fail closed if Firestore cannot be read — never overwrite newer Firestore state with stale local disk JSON
+    const currentRead = await readStoreStateForMutation();
+    if (!currentRead.ok) {
+      return res.status(currentRead.status).json({
+        success: false,
+        code: currentRead.code,
+        quotaExceeded: Boolean(currentRead.quotaExceeded),
+        billingIssue: Boolean(currentRead.billingIssue),
+        error: currentRead.error,
+      });
+    }
+    const authoritativeBase = currentRead.state;
     const effectiveSettings = normalizePaymentAndShippingSettings(authoritativeBase.storeSettings);
 
     // Backend payment & shipping enforcement for non-admin /orders updates via /api/store-state
@@ -1646,17 +1794,27 @@ app.post('/api/store-state', async (req, res) => {
 
     const prepared = savePersistedStoreState(sanitizedUpdates, authoritativeBase, false);
 
-    // Persist full sanitized authoritative state to Cloud Firestore FIRST and require real confirmation
+    // Persist ONLY the updated slices to Cloud Firestore with merge:true so concurrent admin edits don't overwrite unrelated slices
+    const mergedSlicePayload: Record<string, any> = {};
+    for (const key of updateKeys) {
+      if (key in prepared) {
+        mergedSlicePayload[key] = prepared[key];
+      }
+    }
+
     const fsResult = await withTimeout(
-      saveStoreStateToFirestoreDetailed(prepared, true),
-      10000,
+      saveStoreStateToFirestoreDetailed(mergedSlicePayload, false),
+      12000,
       'Firestore store-state save'
     );
     if (!fsResult.ok) {
-      const status = fsResult.quotaExceeded ? 429 : 503;
+      const status = fsResult.quotaExceeded ? 429 : fsResult.code === 'permission-denied' ? 403 : fsResult.code === 'document-too-large' ? 413 : 503;
+      console.error('[POST /api/store-state Failed]', { keys: updateKeys, code: fsResult.code, error: fsResult.error });
       return res.status(status).json({
         success: false,
+        code: fsResult.code,
         quotaExceeded: Boolean(fsResult.quotaExceeded),
+        billingIssue: Boolean(fsResult.billingIssue),
         error: fsResult.error || 'Could not save changes to the server database. Please try again.',
       });
     }
@@ -1671,13 +1829,17 @@ app.post('/api/store-state', async (req, res) => {
     return res.json({
       success: true,
       state: prepared,
+      savedKeys: Object.keys(mergedSlicePayload),
       savedAt: new Date().toISOString(),
     });
   } catch (err: any) {
-    console.error('Failed to save store state:', err);
-    return res.status(503).json({
+    const classified = classifyFirebaseError(err, 'write', 'store_state/main');
+    return res.status(classified.quotaExceeded ? 429 : 503).json({
       success: false,
-      error: err?.message || 'Failed to save changes to the server database.',
+      code: classified.code,
+      quotaExceeded: classified.quotaExceeded,
+      billingIssue: classified.billingIssue,
+      error: classified.message,
     });
   }
 });

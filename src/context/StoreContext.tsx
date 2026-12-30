@@ -64,11 +64,9 @@ import {
   updateSingleProductOnServer,
   deleteSingleProductOnServer,
   fetchStoreStateFromServer,
-  saveStoreStateToServer,
   saveStoreStateToServerDetailed,
   createOrderOnServer,
 } from '../utils/mediaStorage';
-import { isAdminSessionActive } from '../utils/adminAuthBridge';
 import { hydrateResponsiveImageRegistry } from '../utils/responsiveImages';
 import {
   MAIN_CATEGORY_REPRESENTATIVE_IMAGES,
@@ -368,7 +366,11 @@ interface StoreContextType {
 
   // Homepage Top Promotional Banner Management (Multi-banner with Order & Scheduling)
   homepageTopBanners: HomepageTopBanner[];
-  updateHomepageTopBanner: (idOrUpdates: string | Partial<HomepageTopBanner>, maybeUpdates?: Partial<HomepageTopBanner>) => void;
+  updateHomepageTopBanner: (
+    idOrUpdates: string | Partial<HomepageTopBanner>,
+    maybeUpdates?: Partial<HomepageTopBanner>,
+    options?: { skipServerSync?: boolean }
+  ) => void;
   addHomepageTopBanner: (banner: Omit<HomepageTopBanner, 'id' | 'order'>) => void;
   deleteHomepageTopBanner: (id: string) => void;
   reorderHomepageTopBanners: (id: string, direction: 'up' | 'down') => void;
@@ -379,7 +381,7 @@ interface StoreContextType {
 
   // Herbal Essence Oil Section Management
   herbalEssenceSettings: HerbalEssenceSettings;
-  updateHerbalEssenceSettings: (updates: Partial<HerbalEssenceSettings>) => void;
+  updateHerbalEssenceSettings: (updates: Partial<HerbalEssenceSettings>, options?: { skipServerSync?: boolean }) => void;
   resetHerbalEssenceSettings: () => void;
 
   // Hair Care Subcategories Media Management (Hair Oil, Shampoo, Conditioner, Serum, Hair Mask, Hair Protein)
@@ -767,6 +769,37 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   const hasServerProductsLoadedRef = useRef(false);
   const lastSyncAtRef = useRef(0);
   const refreshInFlightRef = useRef(false);
+  const toastFnRef = useRef<
+    ((message: string, type?: ToastType, extra?: Partial<Omit<ToastItem, 'id' | 'message' | 'type'>>) => void) | null
+  >(null);
+
+  const persistStateSlice = useCallback(
+    async (
+      updates: Record<string, any>,
+      label: string,
+      onSuccess?: (serverData?: Record<string, any>) => void,
+      options?: { silentErrorToast?: boolean }
+    ): Promise<SaveApiResult<Record<string, any>>> => {
+      const res = await saveStoreStateToServerDetailed(updates);
+      if (!res.ok) {
+        console.error(`[Admin Save Failed] ${label}:`, {
+          code: res.code,
+          status: res.status,
+          billingIssue: res.billingIssue,
+          quotaExceeded: res.quotaExceeded,
+          error: res.error,
+        });
+        if (!options?.silentErrorToast) {
+          toastFnRef.current?.(res.error || `Failed to save ${label} to the database.`, 'error');
+        }
+        return res;
+      }
+      lastSyncAtRef.current = Date.now();
+      onSuccess?.(res.data);
+      return res;
+    },
+    []
+  );
 
   const applyServerSnapshot = useCallback((serverCatalog: any[] | null, serverState: Record<string, any> | null) => {
     if (Array.isArray(serverCatalog)) {
@@ -1031,7 +1064,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   const refreshStoreFromServer = useCallback(async (force = false) => {
     const now = Date.now();
     if (refreshInFlightRef.current) return;
-    if (!force && now - lastSyncAtRef.current < 30_000) return;
+    if (!force && now - lastSyncAtRef.current < 2_000) return;
     refreshInFlightRef.current = true;
     lastSyncAtRef.current = now;
     try {
@@ -1141,11 +1174,6 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     } catch (e) {
       console.warn('Failed to save collections:', e);
     }
-    if (!isServerHydratedRef.current || !isAdminSessionActive()) return;
-    const timer = setTimeout(() => {
-      saveStoreStateToServer({ collections }).catch(() => {});
-    }, 600);
-    return () => clearTimeout(timer);
   }, [collections]);
 
   const addCollection = (colData: Omit<CollectionItem, 'id'>) => {
@@ -1159,49 +1187,60 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       order: collections.length + 1,
       featuredProductCount: colData.featuredProductCount || 0,
     };
-    setCollections((prev) => [...prev, newCol]);
+    const next = [...collections, newCol];
+    void persistStateSlice({ collections: next }, 'collection', () => {
+      setCollections(next);
+    });
   };
 
   const updateCollection = (id: string, updates: Partial<CollectionItem>) => {
-    setCollections((prev) =>
-      prev.map((c) => (c.id === id ? { ...c, ...updates } : c))
-    );
+    const next = collections.map((c) => (c.id === id ? { ...c, ...updates } : c));
+    void persistStateSlice({ collections: next }, 'collection update', () => {
+      setCollections(next);
+    });
   };
 
   const deleteCollection = (id: string) => {
-    setCollections((prev) => prev.filter((c) => c.id !== id));
+    const next = collections.filter((c) => c.id !== id);
+    void persistStateSlice({ collections: next }, 'collection deletion', () => {
+      setCollections(next);
+    });
   };
 
   const toggleCollectionEnabled = (id: string) => {
-    setCollections((prev) =>
-      prev.map((c) => (c.id === id ? { ...c, enabled: c.enabled === false ? true : false } : c))
+    const next = collections.map((c) =>
+      c.id === id ? { ...c, enabled: c.enabled === false ? true : false } : c
     );
+    void persistStateSlice({ collections: next }, 'collection visibility', () => {
+      setCollections(next);
+    });
   };
 
   const reorderCollections = (id: string, direction: 'up' | 'down') => {
-    setCollections((prev) => {
-      const idx = prev.findIndex((c) => c.id === id);
-      if (idx === -1) return prev;
-      if (direction === 'up' && idx === 0) return prev;
-      if (direction === 'down' && idx === prev.length - 1) return prev;
-
-      const targetIdx = direction === 'up' ? idx - 1 : idx + 1;
-      const copy = [...prev];
-      const temp = copy[idx];
-      copy[idx] = copy[targetIdx];
-      copy[targetIdx] = temp;
-      return copy.map((c, i) => ({ ...c, order: i + 1 }));
+    const idx = collections.findIndex((c) => c.id === id);
+    if (idx === -1) return;
+    if (direction === 'up' && idx === 0) return;
+    if (direction === 'down' && idx === collections.length - 1) return;
+    const targetIdx = direction === 'up' ? idx - 1 : idx + 1;
+    const copy = [...collections];
+    const temp = copy[idx];
+    copy[idx] = copy[targetIdx];
+    copy[targetIdx] = temp;
+    const next = copy.map((c, i) => ({ ...c, order: i + 1 }));
+    void persistStateSlice({ collections: next }, 'collection order', () => {
+      setCollections(next);
     });
   };
 
   const resetCollections = () => {
-    setCollections(
-      INITIAL_COLLECTIONS.map((c, i) => ({
-        ...c,
-        enabled: true,
-        order: i + 1,
-      }))
-    );
+    const next = INITIAL_COLLECTIONS.map((c, i) => ({
+      ...c,
+      enabled: true,
+      order: i + 1,
+    }));
+    void persistStateSlice({ collections: next }, 'collections reset', () => {
+      setCollections(next);
+    });
   };
 
   // Cart
@@ -1367,22 +1406,33 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     } catch (e) {
       console.warn('Failed to save herbal essence settings:', e);
     }
-    if (!isServerHydratedRef.current || !isAdminSessionActive()) return;
-    const timer = setTimeout(() => {
-      saveStoreStateToServer({ herbalEssenceSettings }).catch(() => {});
-    }, 600);
-    return () => clearTimeout(timer);
   }, [herbalEssenceSettings]);
 
-  const updateHerbalEssenceSettings = (updates: Partial<HerbalEssenceSettings>) => {
-    setHerbalEssenceSettings((prev) => ({
-      ...prev,
+  const updateHerbalEssenceSettings = (
+    updates: Partial<HerbalEssenceSettings>,
+    options?: { skipServerSync?: boolean }
+  ) => {
+    const next: HerbalEssenceSettings = {
+      ...herbalEssenceSettings,
       ...updates,
-    }));
+    };
+    if (options?.skipServerSync) {
+      setHerbalEssenceSettings(next);
+      return;
+    }
+    void persistStateSlice({ herbalEssenceSettings: next }, 'Herbal Essence settings', () => {
+      setHerbalEssenceSettings(next);
+    });
   };
 
   const resetHerbalEssenceSettings = () => {
-    setHerbalEssenceSettings(INITIAL_HERBAL_ESSENCE_SETTINGS);
+    void persistStateSlice(
+      { herbalEssenceSettings: INITIAL_HERBAL_ESSENCE_SETTINGS },
+      'Herbal Essence reset',
+      () => {
+        setHerbalEssenceSettings(INITIAL_HERBAL_ESSENCE_SETTINGS);
+      }
+    );
   };
 
   // Hair Care Subcategories Media State (Hair Oil, Shampoo, Conditioner, Serum, Hair Mask, Hair Protein)
@@ -1433,93 +1483,96 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     } catch (e) {
       console.warn('Failed to save hair care subcategories to localStorage:', e);
     }
-    if (!isServerHydratedRef.current || !isAdminSessionActive()) return;
-    const timer = setTimeout(() => {
-      saveStoreStateToServer({ hairCareSubcategories }).catch(() => {});
-    }, 600);
-    return () => clearTimeout(timer);
   }, [hairCareSubcategories]);
 
   const updateHairCareSubcategory = (subcategoryId: string, updates: Partial<HairCareCategoryItem>) => {
     const canonId = normalizeSubcategoryKey('herbal-oil', subcategoryId);
     let resolvedCoverImage: string | undefined;
-    setHairCareSubcategories((prev) => {
-      const updated = prev.map((item) => {
-        if (item.id === subcategoryId || item.id === canonId || item.name.toLowerCase() === subcategoryId.toLowerCase()) {
-          const merged = { ...item, ...updates };
-          if (!merged.image && merged.images && merged.images.length > 0) {
-            merged.image = merged.images[0];
-          }
-          resolvedCoverImage = merged.image;
-          return merged;
+    const updated = hairCareSubcategories.map((item) => {
+      if (item.id === subcategoryId || item.id === canonId || item.name.toLowerCase() === subcategoryId.toLowerCase()) {
+        const merged = { ...item, ...updates };
+        if (!merged.image && merged.images && merged.images.length > 0) {
+          merged.image = merged.images[0];
         }
-        return item;
-      });
-      try {
-        localStorage.setItem('roshis_haircare_subcategories_v3', JSON.stringify(updated));
-      } catch {}
-      saveStoreStateToServer({ hairCareSubcategories: updated }).catch(() => {});
-      return updated;
+        resolvedCoverImage = merged.image;
+        return merged;
+      }
+      return item;
     });
-    if (resolvedCoverImage && !isLegacyOrStaleCategoryImage(resolvedCoverImage, { department: 'herbal-oil', subcategoryId: canonId })) {
-      setSubcategoryImages((prev) => {
-        const nextSub = { ...prev, [canonId]: resolvedCoverImage! };
-        try {
-          localStorage.setItem('roshis_subcategory_images_v1', JSON.stringify(nextSub));
-        } catch {}
-        saveStoreStateToServer({ subcategoryImages: nextSub }).catch(() => {});
-        return nextSub;
-      });
-      setCategories((prev) =>
-        prev.map((c) =>
+    const shouldSyncCover = Boolean(
+      resolvedCoverImage &&
+        !isLegacyOrStaleCategoryImage(resolvedCoverImage, { department: 'herbal-oil', subcategoryId: canonId })
+    );
+    const nextSub = shouldSyncCover ? { ...subcategoryImages, [canonId]: resolvedCoverImage! } : undefined;
+    const nextCats = shouldSyncCover
+      ? categories.map((c) =>
           c.department === 'herbal-oil' && normalizeSubcategoryKey('herbal-oil', c.id || c.name) === canonId
             ? { ...c, image: resolvedCoverImage! }
             : c
         )
-      );
-    }
+      : undefined;
+
+    void persistStateSlice(
+      {
+        hairCareSubcategories: updated,
+        ...(nextSub ? { subcategoryImages: nextSub } : {}),
+        ...(nextCats ? { categories: nextCats } : {}),
+      },
+      'Hair Care subcategory',
+      () => {
+        setHairCareSubcategories(updated);
+        try {
+          localStorage.setItem('roshis_haircare_subcategories_v3', JSON.stringify(updated));
+        } catch {}
+        if (nextSub) {
+          setSubcategoryImages(nextSub);
+          try {
+            localStorage.setItem('roshis_subcategory_images_v1', JSON.stringify(nextSub));
+          } catch {}
+        }
+        if (nextCats) {
+          setCategories(nextCats);
+        }
+      }
+    );
   };
 
   const resetHairCareSubcategories = (subcategoryId?: string) => {
     const canonId = subcategoryId ? normalizeSubcategoryKey('herbal-oil', subcategoryId) : undefined;
-    setHairCareSubcategories((prev) => {
-      let updated: HairCareCategoryItem[];
-      if (canonId) {
-        const defaultItem = DEFAULT_HAIR_CARE_CATEGORY_ITEMS.find((d) => d.id === canonId);
-        if (defaultItem) {
-          updated = prev.map((item) => (item.id === canonId ? { ...defaultItem } : item));
-        } else {
-          updated = prev;
-        }
-      } else {
-        updated = DEFAULT_HAIR_CARE_CATEGORY_ITEMS.map((item) => ({ ...item }));
+    let updated: HairCareCategoryItem[];
+    if (canonId) {
+      const defaultItem = DEFAULT_HAIR_CARE_CATEGORY_ITEMS.find((d) => d.id === canonId);
+      updated = defaultItem
+        ? hairCareSubcategories.map((item) => (item.id === canonId ? { ...defaultItem } : item))
+        : hairCareSubcategories;
+    } else {
+      updated = DEFAULT_HAIR_CARE_CATEGORY_ITEMS.map((item) => ({ ...item }));
+    }
+    const nextSub = { ...subcategoryImages };
+    const targets = canonId ? [canonId] : DEFAULT_HAIR_CARE_CATEGORY_ITEMS.map((d) => d.id);
+    targets.forEach((id) => delete nextSub[id]);
+    const nextCats = categories.map((c) => {
+      if (c.department !== 'herbal-oil') return c;
+      const cId = normalizeSubcategoryKey('herbal-oil', c.id || c.name);
+      if (!canonId || cId === canonId) {
+        const defImg = SUBCATEGORY_REPRESENTATIVE_IMAGES['herbal-oil']?.[cId]?.image;
+        return defImg ? { ...c, image: defImg } : c;
       }
-      try {
-        localStorage.setItem('roshis_haircare_subcategories_v3', JSON.stringify(updated));
-      } catch {}
-      saveStoreStateToServer({ hairCareSubcategories: updated }).catch(() => {});
-      return updated;
+      return c;
     });
-    setSubcategoryImages((prev) => {
-      const nextSub = { ...prev };
-      const targets = canonId ? [canonId] : DEFAULT_HAIR_CARE_CATEGORY_ITEMS.map((d) => d.id);
-      targets.forEach((id) => delete nextSub[id]);
-      try {
-        localStorage.setItem('roshis_subcategory_images_v1', JSON.stringify(nextSub));
-      } catch {}
-      saveStoreStateToServer({ subcategoryImages: nextSub }).catch(() => {});
-      return nextSub;
-    });
-    setCategories((prev) =>
-      prev.map((c) => {
-        if (c.department !== 'herbal-oil') return c;
-        const cId = normalizeSubcategoryKey('herbal-oil', c.id || c.name);
-        if (!canonId || cId === canonId) {
-          const defImg = SUBCATEGORY_REPRESENTATIVE_IMAGES['herbal-oil']?.[cId]?.image;
-          return defImg ? { ...c, image: defImg } : c;
-        }
-        return c;
-      })
+
+    void persistStateSlice(
+      { hairCareSubcategories: updated, subcategoryImages: nextSub, categories: nextCats },
+      'Hair Care subcategory reset',
+      () => {
+        setHairCareSubcategories(updated);
+        setSubcategoryImages(nextSub);
+        setCategories(nextCats);
+        try {
+          localStorage.setItem('roshis_haircare_subcategories_v3', JSON.stringify(updated));
+          localStorage.setItem('roshis_subcategory_images_v1', JSON.stringify(nextSub));
+        } catch {}
+      }
     );
   };
 
@@ -1564,102 +1617,105 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     } catch (e) {
       console.warn('Failed to save accessory subcategories to localStorage:', e);
     }
-    if (!isServerHydratedRef.current || !isAdminSessionActive()) return;
-    const timer = setTimeout(() => {
-      saveStoreStateToServer({ accessorySubcategories }).catch(() => {});
-    }, 600);
-    return () => clearTimeout(timer);
   }, [accessorySubcategories]);
 
   const updateAccessorySubcategory = (subcategoryId: string, updates: Partial<AccessoryCategoryItem>) => {
     const canonId = normalizeSubcategoryKey('accessories', subcategoryId);
     let resolvedCoverImage: string | undefined;
-    setAccessorySubcategories((prev) => {
-      const updated = prev.map((item) => {
-        const match =
-          item.id === subcategoryId ||
-          item.id === canonId ||
-          item.name.toLowerCase() === subcategoryId.toLowerCase() ||
-          ((subcategoryId.toLowerCase() === 'jewellery' || subcategoryId.toLowerCase() === 'jewelry') &&
-            (item.id.includes('jewel') || item.name.toLowerCase().includes('jewel'))) ||
-          ((subcategoryId.toLowerCase() === 'fragrance' || subcategoryId.toLowerCase() === 'fragrances') &&
-            (item.id.includes('fragran') || item.name.toLowerCase().includes('fragran')));
+    const updated = accessorySubcategories.map((item) => {
+      const match =
+        item.id === subcategoryId ||
+        item.id === canonId ||
+        item.name.toLowerCase() === subcategoryId.toLowerCase() ||
+        ((subcategoryId.toLowerCase() === 'jewellery' || subcategoryId.toLowerCase() === 'jewelry') &&
+          (item.id.includes('jewel') || item.name.toLowerCase().includes('jewel'))) ||
+        ((subcategoryId.toLowerCase() === 'fragrance' || subcategoryId.toLowerCase() === 'fragrances') &&
+          (item.id.includes('fragran') || item.name.toLowerCase().includes('fragran')));
 
-        if (match) {
-          const merged = { ...item, ...updates };
-          if (!merged.image && merged.images && merged.images.length > 0) {
-            merged.image = merged.images[0];
-          }
-          resolvedCoverImage = merged.image;
-          return merged;
+      if (match) {
+        const merged = { ...item, ...updates };
+        if (!merged.image && merged.images && merged.images.length > 0) {
+          merged.image = merged.images[0];
         }
-        return item;
-      });
-      try {
-        localStorage.setItem('roshis_accessory_subcategories_v1', JSON.stringify(updated));
-      } catch {}
-      saveStoreStateToServer({ accessorySubcategories: updated }).catch(() => {});
-      return updated;
+        resolvedCoverImage = merged.image;
+        return merged;
+      }
+      return item;
     });
-    if (resolvedCoverImage && !isLegacyOrStaleCategoryImage(resolvedCoverImage, { department: 'accessories', subcategoryId: canonId })) {
-      setSubcategoryImages((prev) => {
-        const nextSub = { ...prev, [canonId]: resolvedCoverImage! };
-        try {
-          localStorage.setItem('roshis_subcategory_images_v1', JSON.stringify(nextSub));
-        } catch {}
-        saveStoreStateToServer({ subcategoryImages: nextSub }).catch(() => {});
-        return nextSub;
-      });
-      setCategories((prev) =>
-        prev.map((c) =>
+    const shouldSyncCover = Boolean(
+      resolvedCoverImage &&
+        !isLegacyOrStaleCategoryImage(resolvedCoverImage, { department: 'accessories', subcategoryId: canonId })
+    );
+    const nextSub = shouldSyncCover ? { ...subcategoryImages, [canonId]: resolvedCoverImage! } : undefined;
+    const nextCats = shouldSyncCover
+      ? categories.map((c) =>
           c.department === 'accessories' && normalizeSubcategoryKey('accessories', c.id || c.name) === canonId
             ? { ...c, image: resolvedCoverImage! }
             : c
         )
-      );
-    }
+      : undefined;
+
+    void persistStateSlice(
+      {
+        accessorySubcategories: updated,
+        ...(nextSub ? { subcategoryImages: nextSub } : {}),
+        ...(nextCats ? { categories: nextCats } : {}),
+      },
+      'Accessories subcategory',
+      () => {
+        setAccessorySubcategories(updated);
+        try {
+          localStorage.setItem('roshis_accessory_subcategories_v1', JSON.stringify(updated));
+        } catch {}
+        if (nextSub) {
+          setSubcategoryImages(nextSub);
+          try {
+            localStorage.setItem('roshis_subcategory_images_v1', JSON.stringify(nextSub));
+          } catch {}
+        }
+        if (nextCats) {
+          setCategories(nextCats);
+        }
+      }
+    );
   };
 
   const resetAccessorySubcategory = (subcategoryId?: string) => {
     const canonId = subcategoryId ? normalizeSubcategoryKey('accessories', subcategoryId) : undefined;
-    setAccessorySubcategories((prev) => {
-      let updated: AccessoryCategoryItem[];
-      if (canonId) {
-        const defaultItem = DEFAULT_ACCESSORY_CATEGORY_ITEMS.find((d) => d.id === canonId);
-        if (defaultItem) {
-          updated = prev.map((item) => (item.id === canonId ? { ...defaultItem } : item));
-        } else {
-          updated = prev;
-        }
-      } else {
-        updated = DEFAULT_ACCESSORY_CATEGORY_ITEMS.map((item) => ({ ...item }));
+    let updated: AccessoryCategoryItem[];
+    if (canonId) {
+      const defaultItem = DEFAULT_ACCESSORY_CATEGORY_ITEMS.find((d) => d.id === canonId);
+      updated = defaultItem
+        ? accessorySubcategories.map((item) => (item.id === canonId ? { ...defaultItem } : item))
+        : accessorySubcategories;
+    } else {
+      updated = DEFAULT_ACCESSORY_CATEGORY_ITEMS.map((item) => ({ ...item }));
+    }
+    const nextSub = { ...subcategoryImages };
+    const targets = canonId ? [canonId] : DEFAULT_ACCESSORY_CATEGORY_ITEMS.map((d) => d.id);
+    targets.forEach((id) => delete nextSub[id]);
+    const nextCats = categories.map((c) => {
+      if (c.department !== 'accessories') return c;
+      const cId = normalizeSubcategoryKey('accessories', c.id || c.name);
+      if (!canonId || cId === canonId) {
+        const defImg = SUBCATEGORY_REPRESENTATIVE_IMAGES.accessories?.[cId]?.image;
+        return defImg ? { ...c, image: defImg } : c;
       }
-      try {
-        localStorage.setItem('roshis_accessory_subcategories_v1', JSON.stringify(updated));
-      } catch {}
-      saveStoreStateToServer({ accessorySubcategories: updated }).catch(() => {});
-      return updated;
+      return c;
     });
-    setSubcategoryImages((prev) => {
-      const nextSub = { ...prev };
-      const targets = canonId ? [canonId] : DEFAULT_ACCESSORY_CATEGORY_ITEMS.map((d) => d.id);
-      targets.forEach((id) => delete nextSub[id]);
-      try {
-        localStorage.setItem('roshis_subcategory_images_v1', JSON.stringify(nextSub));
-      } catch {}
-      saveStoreStateToServer({ subcategoryImages: nextSub }).catch(() => {});
-      return nextSub;
-    });
-    setCategories((prev) =>
-      prev.map((c) => {
-        if (c.department !== 'accessories') return c;
-        const cId = normalizeSubcategoryKey('accessories', c.id || c.name);
-        if (!canonId || cId === canonId) {
-          const defImg = SUBCATEGORY_REPRESENTATIVE_IMAGES.accessories?.[cId]?.image;
-          return defImg ? { ...c, image: defImg } : c;
-        }
-        return c;
-      })
+
+    void persistStateSlice(
+      { accessorySubcategories: updated, subcategoryImages: nextSub, categories: nextCats },
+      'Accessories subcategory reset',
+      () => {
+        setAccessorySubcategories(updated);
+        setSubcategoryImages(nextSub);
+        setCategories(nextCats);
+        try {
+          localStorage.setItem('roshis_accessory_subcategories_v1', JSON.stringify(updated));
+          localStorage.setItem('roshis_subcategory_images_v1', JSON.stringify(nextSub));
+        } catch {}
+      }
     );
   };
 
@@ -1693,50 +1749,60 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   });
 
   const updateSaleBanners = (newBanners: SaleBannerItem[]) => {
-    setSaleBanners(newBanners);
-    try {
-      localStorage.setItem('roshis_sale_banners_v1', JSON.stringify(newBanners));
-    } catch {}
-    saveStoreStateToServer({ saleBanners: newBanners }).catch(() => {});
+    void persistStateSlice({ saleBanners: newBanners }, 'SALE banners', () => {
+      setSaleBanners(newBanners);
+      try {
+        localStorage.setItem('roshis_sale_banners_v1', JSON.stringify(newBanners));
+      } catch {}
+    });
   };
 
   const updateSalePageSettings = (newSettings: Partial<SalePageSettings>) => {
-    setSalePageSettings((prev) => {
-      const updated = { ...prev, ...newSettings };
+    const updated = { ...salePageSettings, ...newSettings };
+    void persistStateSlice({ salePageSettings: updated }, 'SALE page settings', () => {
+      setSalePageSettings(updated);
       try {
         localStorage.setItem('roshis_sale_settings_v1', JSON.stringify(updated));
       } catch {}
-      saveStoreStateToServer({ salePageSettings: updated }).catch(() => {});
-      return updated;
     });
   };
 
   const saveSaleManagement = async (newBanners: SaleBannerItem[], newSettings: SalePageSettings): Promise<boolean> => {
-    setSaleBanners(newBanners);
-    setSalePageSettings(newSettings);
-    try {
-      localStorage.setItem('roshis_sale_banners_v1', JSON.stringify(newBanners));
-      localStorage.setItem('roshis_sale_settings_v1', JSON.stringify(newSettings));
-    } catch {}
-    const res = await saveStoreStateToServer({
-      saleBanners: newBanners,
-      salePageSettings: newSettings,
-    });
-    return res;
+    const res = await persistStateSlice(
+      {
+        saleBanners: newBanners,
+        salePageSettings: newSettings,
+      },
+      'SALE page settings',
+      () => {
+        setSaleBanners(newBanners);
+        setSalePageSettings(newSettings);
+        try {
+          localStorage.setItem('roshis_sale_banners_v1', JSON.stringify(newBanners));
+          localStorage.setItem('roshis_sale_settings_v1', JSON.stringify(newSettings));
+        } catch {}
+      }
+    );
+    return res.ok;
   };
 
   const resetSaleManagement = () => {
-    setSaleBanners(DEFAULT_SALE_BANNERS);
-    setSalePageSettings(DEFAULT_SALE_SETTINGS);
-    try {
-      localStorage.setItem('roshis_sale_banners_v1', JSON.stringify(DEFAULT_SALE_BANNERS));
-      localStorage.setItem('roshis_sale_settings_v1', JSON.stringify(DEFAULT_SALE_SETTINGS));
-    } catch {}
-    saveStoreStateToServer({
-      saleBanners: DEFAULT_SALE_BANNERS,
-      salePageSettings: DEFAULT_SALE_SETTINGS,
-    }).catch(() => {});
-    showToast('SALE banners and page settings reset to default.', 'info');
+    void persistStateSlice(
+      {
+        saleBanners: DEFAULT_SALE_BANNERS,
+        salePageSettings: DEFAULT_SALE_SETTINGS,
+      },
+      'SALE reset',
+      () => {
+        setSaleBanners(DEFAULT_SALE_BANNERS);
+        setSalePageSettings(DEFAULT_SALE_SETTINGS);
+        try {
+          localStorage.setItem('roshis_sale_banners_v1', JSON.stringify(DEFAULT_SALE_BANNERS));
+          localStorage.setItem('roshis_sale_settings_v1', JSON.stringify(DEFAULT_SALE_SETTINGS));
+        } catch {}
+        showToast('SALE banners and page settings reset to default.', 'info');
+      }
+    );
   };
 
   // Subscribers
@@ -1966,135 +2032,136 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     } catch (e) {
       console.warn('Failed to save women category visuals:', e);
     }
-    if (!isServerHydratedRef.current || !isAdminSessionActive()) return;
-    const timer = setTimeout(() => {
-      saveStoreStateToServer({ womenCategoryVisuals }).catch(() => {});
-    }, 600);
-    return () => clearTimeout(timer);
   }, [womenCategoryVisuals]);
 
   const updateWomenCategoryVisual = (id: string, image: string) => {
     const canonId = normalizeSubcategoryKey('women', id);
-    setWomenCategoryVisuals((prev) => {
-      const current = prev[canonId] || DEFAULT_WOMEN_CATEGORY_VISUALS[canonId] || prev[id] || DEFAULT_WOMEN_CATEGORY_VISUALS[id];
-      if (!current) return prev;
-      const updated = {
-        ...prev,
-        [canonId]: {
-          ...current,
-          image,
-        },
-      };
-      saveStoreStateToServer({ womenCategoryVisuals: updated }).catch(() => {});
-      return updated;
-    });
-    setSubcategoryImages((prev) => {
-      const nextSub = { ...prev, [canonId]: image };
-      try {
-        localStorage.setItem('roshis_subcategory_images_v1', JSON.stringify(nextSub));
-      } catch {}
-      saveStoreStateToServer({ subcategoryImages: nextSub }).catch(() => {});
-      return nextSub;
-    });
-    setCategories((prev) =>
-      prev.map((c) =>
-        c.department === 'women' && normalizeSubcategoryKey('women', c.id || c.name) === canonId
-          ? { ...c, image }
-          : c
-      )
+    const current =
+      womenCategoryVisuals[canonId] ||
+      DEFAULT_WOMEN_CATEGORY_VISUALS[canonId] ||
+      womenCategoryVisuals[id] ||
+      DEFAULT_WOMEN_CATEGORY_VISUALS[id];
+    if (!current) return;
+    const updated = {
+      ...womenCategoryVisuals,
+      [canonId]: {
+        ...current,
+        image,
+      },
+    };
+    const nextSub = { ...subcategoryImages, [canonId]: image };
+    const nextCats = categories.map((c) =>
+      c.department === 'women' && normalizeSubcategoryKey('women', c.id || c.name) === canonId
+        ? { ...c, image }
+        : c
     );
-    showToast(`Visual updated for ${DEFAULT_WOMEN_CATEGORY_VISUALS[canonId]?.name || id}.`);
+    void persistStateSlice(
+      { womenCategoryVisuals: updated, subcategoryImages: nextSub, categories: nextCats },
+      'Women category visual',
+      () => {
+        setWomenCategoryVisuals(updated);
+        setSubcategoryImages(nextSub);
+        setCategories(nextCats);
+        try {
+          localStorage.setItem('roshis_subcategory_images_v1', JSON.stringify(nextSub));
+        } catch {}
+        showToast(`Visual updated for ${DEFAULT_WOMEN_CATEGORY_VISUALS[canonId]?.name || id}.`);
+      }
+    );
   };
 
   const removeWomenCategoryVisual = (id: string) => {
     const canonId = normalizeSubcategoryKey('women', id);
     const defaultItem = DEFAULT_WOMEN_CATEGORY_VISUALS[canonId] || DEFAULT_WOMEN_CATEGORY_VISUALS[id];
-    setWomenCategoryVisuals((prev) => {
-      const current = prev[canonId] || defaultItem;
-      if (!current) return prev;
-      const updated = {
-        ...prev,
-        [canonId]: {
-          ...current,
-          image: '',
-        },
-      };
-      saveStoreStateToServer({ womenCategoryVisuals: updated }).catch(() => {});
-      return updated;
-    });
-    setSubcategoryImages((prev) => {
-      const nextSub = { ...prev };
-      delete nextSub[canonId];
-      try {
-        localStorage.setItem('roshis_subcategory_images_v1', JSON.stringify(nextSub));
-      } catch {}
-      saveStoreStateToServer({ subcategoryImages: nextSub }).catch(() => {});
-      return nextSub;
-    });
-    if (defaultItem?.image) {
-      setCategories((prev) =>
-        prev.map((c) =>
+    const current = womenCategoryVisuals[canonId] || defaultItem;
+    if (!current) return;
+    const updated = {
+      ...womenCategoryVisuals,
+      [canonId]: {
+        ...current,
+        image: '',
+      },
+    };
+    const nextSub = { ...subcategoryImages };
+    delete nextSub[canonId];
+    const nextCats = defaultItem?.image
+      ? categories.map((c) =>
           c.department === 'women' && normalizeSubcategoryKey('women', c.id || c.name) === canonId
             ? { ...c, image: defaultItem.image }
             : c
         )
-      );
-    }
-    showToast(`Visual removed for ${defaultItem?.name || id}.`);
+      : undefined;
+    void persistStateSlice(
+      {
+        womenCategoryVisuals: updated,
+        subcategoryImages: nextSub,
+        ...(nextCats ? { categories: nextCats } : {}),
+      },
+      'Women category visual removal',
+      () => {
+        setWomenCategoryVisuals(updated);
+        setSubcategoryImages(nextSub);
+        if (nextCats) setCategories(nextCats);
+        try {
+          localStorage.setItem('roshis_subcategory_images_v1', JSON.stringify(nextSub));
+        } catch {}
+        showToast(`Visual removed for ${defaultItem?.name || id}.`);
+      }
+    );
   };
 
   const resetWomenCategoryVisual = (id: string) => {
     const canonId = normalizeSubcategoryKey('women', id);
     const defaultItem = DEFAULT_WOMEN_CATEGORY_VISUALS[canonId] || DEFAULT_WOMEN_CATEGORY_VISUALS[id];
     if (!defaultItem) return;
-    setWomenCategoryVisuals((prev) => {
-      const updated = {
-        ...prev,
-        [canonId]: { ...defaultItem },
-      };
-      saveStoreStateToServer({ womenCategoryVisuals: updated }).catch(() => {});
-      return updated;
-    });
-    setSubcategoryImages((prev) => {
-      const nextSub = { ...prev };
-      delete nextSub[canonId];
-      try {
-        localStorage.setItem('roshis_subcategory_images_v1', JSON.stringify(nextSub));
-      } catch {}
-      saveStoreStateToServer({ subcategoryImages: nextSub }).catch(() => {});
-      return nextSub;
-    });
-    setCategories((prev) =>
-      prev.map((c) =>
-        c.department === 'women' && normalizeSubcategoryKey('women', c.id || c.name) === canonId
-          ? { ...c, image: defaultItem.image }
-          : c
-      )
+    const updated = {
+      ...womenCategoryVisuals,
+      [canonId]: { ...defaultItem },
+    };
+    const nextSub = { ...subcategoryImages };
+    delete nextSub[canonId];
+    const nextCats = categories.map((c) =>
+      c.department === 'women' && normalizeSubcategoryKey('women', c.id || c.name) === canonId
+        ? { ...c, image: defaultItem.image }
+        : c
     );
-    showToast(`Visual reset to default for ${defaultItem.name}.`);
+    void persistStateSlice(
+      { womenCategoryVisuals: updated, subcategoryImages: nextSub, categories: nextCats },
+      'Women category visual reset',
+      () => {
+        setWomenCategoryVisuals(updated);
+        setSubcategoryImages(nextSub);
+        setCategories(nextCats);
+        try {
+          localStorage.setItem('roshis_subcategory_images_v1', JSON.stringify(nextSub));
+        } catch {}
+        showToast(`Visual reset to default for ${defaultItem.name}.`);
+      }
+    );
   };
 
   const resetAllWomenCategoryVisuals = () => {
-    setWomenCategoryVisuals(DEFAULT_WOMEN_CATEGORY_VISUALS);
-    saveStoreStateToServer({ womenCategoryVisuals: DEFAULT_WOMEN_CATEGORY_VISUALS }).catch(() => {});
-    setSubcategoryImages((prev) => {
-      const nextSub = { ...prev };
-      Object.keys(SUBCATEGORY_REPRESENTATIVE_IMAGES.women).forEach((k) => delete nextSub[k]);
-      try {
-        localStorage.setItem('roshis_subcategory_images_v1', JSON.stringify(nextSub));
-      } catch {}
-      saveStoreStateToServer({ subcategoryImages: nextSub }).catch(() => {});
-      return nextSub;
+    const nextSub = { ...subcategoryImages };
+    Object.keys(SUBCATEGORY_REPRESENTATIVE_IMAGES.women).forEach((k) => delete nextSub[k]);
+    const nextCats = categories.map((c) => {
+      if (c.department !== 'women') return c;
+      const cId = normalizeSubcategoryKey('women', c.id || c.name);
+      const defImg = SUBCATEGORY_REPRESENTATIVE_IMAGES.women?.[cId]?.image;
+      return defImg ? { ...c, image: defImg } : c;
     });
-    setCategories((prev) =>
-      prev.map((c) => {
-        if (c.department !== 'women') return c;
-        const cId = normalizeSubcategoryKey('women', c.id || c.name);
-        const defImg = SUBCATEGORY_REPRESENTATIVE_IMAGES.women?.[cId]?.image;
-        return defImg ? { ...c, image: defImg } : c;
-      })
+    void persistStateSlice(
+      { womenCategoryVisuals: DEFAULT_WOMEN_CATEGORY_VISUALS, subcategoryImages: nextSub, categories: nextCats },
+      'Women category visuals reset',
+      () => {
+        setWomenCategoryVisuals(DEFAULT_WOMEN_CATEGORY_VISUALS);
+        setSubcategoryImages(nextSub);
+        setCategories(nextCats);
+        try {
+          localStorage.setItem('roshis_subcategory_images_v1', JSON.stringify(nextSub));
+        } catch {}
+        showToast('All category visuals restored to default.');
+      }
     );
-    showToast('All category visuals restored to default.');
   };
 
   // Men Category Visuals Management (Universal System for 10 Exact Categories)
@@ -2126,216 +2193,209 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     } catch (e) {
       console.warn('Failed to save men category visuals:', e);
     }
-    if (!isServerHydratedRef.current || !isAdminSessionActive()) return;
-    const timer = setTimeout(() => {
-      saveStoreStateToServer({ menCategoryVisuals }).catch(() => {});
-    }, 600);
-    return () => clearTimeout(timer);
   }, [menCategoryVisuals]);
 
   const updateMenCategoryVisual = (id: string, image: string) => {
     const targetKey = normalizeSubcategoryKey('men', id);
     const normId = (id || '').toLowerCase().trim();
-
-    setMenCategoryVisuals((prev) => {
-      const current = prev[targetKey] || prev[normId] || DEFAULT_MEN_CATEGORY_VISUALS[targetKey] || DEFAULT_MEN_CATEGORY_VISUALS[normId];
-      const baseObj = current || {
-        id: targetKey,
-        name: targetKey === 'kameez-shalwar' || targetKey === 'shalwar-suit' ? 'Kameez Shalwar' : targetKey,
-        tagline: 'Modern Menswear',
-        symbol: 'MM',
-        defaultImage: image,
+    const current =
+      menCategoryVisuals[targetKey] ||
+      menCategoryVisuals[normId] ||
+      DEFAULT_MEN_CATEGORY_VISUALS[targetKey] ||
+      DEFAULT_MEN_CATEGORY_VISUALS[normId];
+    const baseObj = current || {
+      id: targetKey,
+      name: targetKey === 'kameez-shalwar' || targetKey === 'shalwar-suit' ? 'Kameez Shalwar' : targetKey,
+      tagline: 'Modern Menswear',
+      symbol: 'MM',
+      defaultImage: image,
+    };
+    const imagesList = Array.isArray(baseObj.images) ? [...baseObj.images] : [];
+    if (image && !imagesList.includes(image)) {
+      imagesList.unshift(image);
+    }
+    const updatedVisual = {
+      ...baseObj,
+      image,
+      images: imagesList.slice(0, 100),
+    };
+    const nextVisuals = {
+      ...menCategoryVisuals,
+      [targetKey]: updatedVisual,
+      [normId]: updatedVisual,
+    };
+    if (targetKey === 'kameez-shalwar' || normId === 'shalwar-suit' || normId === 'kameez-shalwar') {
+      nextVisuals['kameez-shalwar'] = updatedVisual;
+      nextVisuals['shalwar-suit'] = {
+        ...updatedVisual,
+        id: 'shalwar-suit',
+        name: 'Shalwar Suit',
       };
-      const imagesList = Array.isArray(baseObj.images) ? [...baseObj.images] : [];
-      if (image && !imagesList.includes(image)) {
-        imagesList.unshift(image);
-      }
-
-      const updatedVisual = {
-        ...baseObj,
-        image,
-        images: imagesList.slice(0, 100),
-      };
-
-      const nextVisuals = {
-        ...prev,
-        [targetKey]: updatedVisual,
-        [normId]: updatedVisual,
-      };
-
-      if (targetKey === 'kameez-shalwar' || normId === 'shalwar-suit' || normId === 'kameez-shalwar') {
-        nextVisuals['kameez-shalwar'] = updatedVisual;
-        nextVisuals['shalwar-suit'] = {
-          ...updatedVisual,
-          id: 'shalwar-suit',
-          name: 'Shalwar Suit',
-        };
-      }
-
-      saveStoreStateToServer({ menCategoryVisuals: nextVisuals }).catch(() => {});
-      return nextVisuals;
-    });
-
-    setSubcategoryImages((prev) => {
-      const nextSub = { ...prev, [targetKey]: image };
-      try {
-        localStorage.setItem('roshis_subcategory_images_v1', JSON.stringify(nextSub));
-      } catch {}
-      saveStoreStateToServer({ subcategoryImages: nextSub }).catch(() => {});
-      return nextSub;
-    });
-
-    setCategories((prev) =>
-      prev.map((c) =>
-        c.department === 'men' && normalizeSubcategoryKey('men', c.id || c.name) === targetKey
-          ? { ...c, image }
-          : c
-      )
+    }
+    const nextSub = { ...subcategoryImages, [targetKey]: image };
+    const nextCats = categories.map((c) =>
+      c.department === 'men' && normalizeSubcategoryKey('men', c.id || c.name) === targetKey
+        ? { ...c, image }
+        : c
     );
-
-    showToast(`Visual updated for ${DEFAULT_MEN_CATEGORY_VISUALS[targetKey]?.name || targetKey}.`);
+    void persistStateSlice(
+      { menCategoryVisuals: nextVisuals, subcategoryImages: nextSub, categories: nextCats },
+      'Men category visual',
+      () => {
+        setMenCategoryVisuals(nextVisuals);
+        setSubcategoryImages(nextSub);
+        setCategories(nextCats);
+        try {
+          localStorage.setItem('roshis_subcategory_images_v1', JSON.stringify(nextSub));
+        } catch {}
+        showToast(`Visual updated for ${DEFAULT_MEN_CATEGORY_VISUALS[targetKey]?.name || targetKey}.`);
+      }
+    );
   };
 
   const removeMenCategoryVisual = (id: string) => {
     const targetKey = normalizeSubcategoryKey('men', id);
     const defaultItem = DEFAULT_MEN_CATEGORY_VISUALS[targetKey] || DEFAULT_MEN_CATEGORY_VISUALS[id];
-    setMenCategoryVisuals((prev) => {
-      const current = prev[targetKey] || defaultItem;
-      if (!current) return prev;
-      const updated = {
-        ...prev,
-        [targetKey]: {
-          ...current,
-          image: '',
-        },
-      };
-      saveStoreStateToServer({ menCategoryVisuals: updated }).catch(() => {});
-      return updated;
-    });
-    setSubcategoryImages((prev) => {
-      const nextSub = { ...prev };
-      delete nextSub[targetKey];
-      try {
-        localStorage.setItem('roshis_subcategory_images_v1', JSON.stringify(nextSub));
-      } catch {}
-      saveStoreStateToServer({ subcategoryImages: nextSub }).catch(() => {});
-      return nextSub;
-    });
-    showToast(`Visual removed for ${defaultItem?.name || id}.`);
+    const current = menCategoryVisuals[targetKey] || defaultItem;
+    if (!current) return;
+    const updated = {
+      ...menCategoryVisuals,
+      [targetKey]: {
+        ...current,
+        image: '',
+      },
+    };
+    const nextSub = { ...subcategoryImages };
+    delete nextSub[targetKey];
+    void persistStateSlice(
+      { menCategoryVisuals: updated, subcategoryImages: nextSub },
+      'Men category visual removal',
+      () => {
+        setMenCategoryVisuals(updated);
+        setSubcategoryImages(nextSub);
+        try {
+          localStorage.setItem('roshis_subcategory_images_v1', JSON.stringify(nextSub));
+        } catch {}
+        showToast(`Visual removed for ${defaultItem?.name || id}.`);
+      }
+    );
   };
 
   const resetMenCategoryVisual = (id: string) => {
     const targetKey = normalizeSubcategoryKey('men', id);
     const defaultItem = DEFAULT_MEN_CATEGORY_VISUALS[targetKey] || DEFAULT_MEN_CATEGORY_VISUALS[id];
     if (!defaultItem) return;
-    setMenCategoryVisuals((prev) => {
-      const updated = {
-        ...prev,
-        [targetKey]: { ...defaultItem },
-      };
-      saveStoreStateToServer({ menCategoryVisuals: updated }).catch(() => {});
-      return updated;
-    });
-    setSubcategoryImages((prev) => {
-      const nextSub = { ...prev };
-      delete nextSub[targetKey];
-      try {
-        localStorage.setItem('roshis_subcategory_images_v1', JSON.stringify(nextSub));
-      } catch {}
-      saveStoreStateToServer({ subcategoryImages: nextSub }).catch(() => {});
-      return nextSub;
-    });
-    setCategories((prev) =>
-      prev.map((c) =>
-        c.department === 'men' && normalizeSubcategoryKey('men', c.id || c.name) === targetKey
-          ? { ...c, image: defaultItem.image }
-          : c
-      )
+    const updated = {
+      ...menCategoryVisuals,
+      [targetKey]: { ...defaultItem },
+    };
+    const nextSub = { ...subcategoryImages };
+    delete nextSub[targetKey];
+    const nextCats = categories.map((c) =>
+      c.department === 'men' && normalizeSubcategoryKey('men', c.id || c.name) === targetKey
+        ? { ...c, image: defaultItem.image }
+        : c
     );
-    showToast(`Visual reset to default for ${defaultItem.name}.`);
+    void persistStateSlice(
+      { menCategoryVisuals: updated, subcategoryImages: nextSub, categories: nextCats },
+      'Men category visual reset',
+      () => {
+        setMenCategoryVisuals(updated);
+        setSubcategoryImages(nextSub);
+        setCategories(nextCats);
+        try {
+          localStorage.setItem('roshis_subcategory_images_v1', JSON.stringify(nextSub));
+        } catch {}
+        showToast(`Visual reset to default for ${defaultItem.name}.`);
+      }
+    );
   };
 
   const resetAllMenCategoryVisuals = () => {
-    setMenCategoryVisuals(DEFAULT_MEN_CATEGORY_VISUALS);
-    saveStoreStateToServer({ menCategoryVisuals: DEFAULT_MEN_CATEGORY_VISUALS }).catch(() => {});
-    setSubcategoryImages((prev) => {
-      const nextSub = { ...prev };
-      Object.keys(SUBCATEGORY_REPRESENTATIVE_IMAGES.men).forEach((k) => delete nextSub[k]);
-      try {
-        localStorage.setItem('roshis_subcategory_images_v1', JSON.stringify(nextSub));
-      } catch {}
-      saveStoreStateToServer({ subcategoryImages: nextSub }).catch(() => {});
-      return nextSub;
+    const nextSub = { ...subcategoryImages };
+    Object.keys(SUBCATEGORY_REPRESENTATIVE_IMAGES.men).forEach((k) => delete nextSub[k]);
+    const nextCats = categories.map((c) => {
+      if (c.department !== 'men') return c;
+      const cId = normalizeSubcategoryKey('men', c.id || c.name);
+      const defImg = SUBCATEGORY_REPRESENTATIVE_IMAGES.men?.[cId]?.image;
+      return defImg ? { ...c, image: defImg } : c;
     });
-    setCategories((prev) =>
-      prev.map((c) => {
-        if (c.department !== 'men') return c;
-        const cId = normalizeSubcategoryKey('men', c.id || c.name);
-        const defImg = SUBCATEGORY_REPRESENTATIVE_IMAGES.men?.[cId]?.image;
-        return defImg ? { ...c, image: defImg } : c;
-      })
+    void persistStateSlice(
+      { menCategoryVisuals: DEFAULT_MEN_CATEGORY_VISUALS, subcategoryImages: nextSub, categories: nextCats },
+      'Men category visuals reset',
+      () => {
+        setMenCategoryVisuals(DEFAULT_MEN_CATEGORY_VISUALS);
+        setSubcategoryImages(nextSub);
+        setCategories(nextCats);
+        try {
+          localStorage.setItem('roshis_subcategory_images_v1', JSON.stringify(nextSub));
+        } catch {}
+        showToast('All Men category visuals restored to default.');
+      }
     );
-    showToast('All Men category visuals restored to default.');
   };
 
   const addMenCategoryImage = (id: string, imageUrl: string) => {
-    setMenCategoryVisuals((prev) => {
-      const current = prev[id] || DEFAULT_MEN_CATEGORY_VISUALS[id];
-      if (!current) return prev;
-      const currentImages = Array.isArray(current.images) ? [...current.images] : [];
-      if (currentImages.includes(imageUrl)) return prev;
-      const nextImages = [imageUrl, ...currentImages].slice(0, 100);
-      return {
-        ...prev,
-        [id]: {
-          ...current,
-          image: current.image ? current.image : imageUrl,
-          images: nextImages,
-        },
-      };
+    const current = menCategoryVisuals[id] || DEFAULT_MEN_CATEGORY_VISUALS[id];
+    if (!current) return;
+    const currentImages = Array.isArray(current.images) ? [...current.images] : [];
+    if (currentImages.includes(imageUrl)) return;
+    const nextImages = [imageUrl, ...currentImages].slice(0, 100);
+    const next = {
+      ...menCategoryVisuals,
+      [id]: {
+        ...current,
+        image: current.image ? current.image : imageUrl,
+        images: nextImages,
+      },
+    };
+    void persistStateSlice({ menCategoryVisuals: next }, 'Men category gallery image', () => {
+      setMenCategoryVisuals(next);
+      showToast(`Image added to gallery for ${DEFAULT_MEN_CATEGORY_VISUALS[id]?.name || id}.`);
     });
-    showToast(`Image added to gallery for ${DEFAULT_MEN_CATEGORY_VISUALS[id]?.name || id}.`);
   };
 
   const removeMenCategoryImageItem = (id: string, index: number) => {
-    setMenCategoryVisuals((prev) => {
-      const current = prev[id] || DEFAULT_MEN_CATEGORY_VISUALS[id];
-      if (!current) return prev;
-      const currentImages = Array.isArray(current.images) ? current.images : [];
-      const removedImage = currentImages[index];
-      const nextImages = currentImages.filter((_, i) => i !== index);
-      const isRemovedPrimary = removedImage === current.image;
-      const nextPrimary = isRemovedPrimary ? (nextImages[0] || '') : current.image;
-      return {
-        ...prev,
-        [id]: {
-          ...current,
-          image: nextPrimary,
-          images: nextImages,
-        },
-      };
+    const current = menCategoryVisuals[id] || DEFAULT_MEN_CATEGORY_VISUALS[id];
+    if (!current) return;
+    const currentImages = Array.isArray(current.images) ? current.images : [];
+    const removedImage = currentImages[index];
+    const nextImages = currentImages.filter((_, i) => i !== index);
+    const isRemovedPrimary = removedImage === current.image;
+    const nextPrimary = isRemovedPrimary ? (nextImages[0] || '') : current.image;
+    const next = {
+      ...menCategoryVisuals,
+      [id]: {
+        ...current,
+        image: nextPrimary,
+        images: nextImages,
+      },
+    };
+    void persistStateSlice({ menCategoryVisuals: next }, 'Men category gallery removal', () => {
+      setMenCategoryVisuals(next);
+      showToast('Image removed from gallery.');
     });
-    showToast('Image removed from gallery.');
   };
 
   const setMenCategoryPrimaryImage = (id: string, imageUrl: string) => {
-    setMenCategoryVisuals((prev) => {
-      const current = prev[id] || DEFAULT_MEN_CATEGORY_VISUALS[id];
-      if (!current) return prev;
-      const currentImages = Array.isArray(current.images) ? [...current.images] : [];
-      if (!currentImages.includes(imageUrl)) {
-        currentImages.unshift(imageUrl);
-      }
-      return {
-        ...prev,
-        [id]: {
-          ...current,
-          image: imageUrl,
-          images: currentImages.slice(0, 100),
-        },
-      };
+    const current = menCategoryVisuals[id] || DEFAULT_MEN_CATEGORY_VISUALS[id];
+    if (!current) return;
+    const currentImages = Array.isArray(current.images) ? [...current.images] : [];
+    if (!currentImages.includes(imageUrl)) {
+      currentImages.unshift(imageUrl);
+    }
+    const next = {
+      ...menCategoryVisuals,
+      [id]: {
+        ...current,
+        image: imageUrl,
+        images: currentImages.slice(0, 100),
+      },
+    };
+    void persistStateSlice({ menCategoryVisuals: next }, 'Men category primary image', () => {
+      setMenCategoryVisuals(next);
+      showToast(`Primary image updated for ${DEFAULT_MEN_CATEGORY_VISUALS[id]?.name || id}.`);
     });
-    showToast(`Primary image updated for ${DEFAULT_MEN_CATEGORY_VISUALS[id]?.name || id}.`);
   };
 
   // Independent Main Category Coming Soon Settings
@@ -2357,17 +2417,10 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   });
 
   const updateMainCategoryComingSoon = (categoryKey: string, isComingSoon: boolean) => {
-    setMainCategoryComingSoon((prev) => {
-      const next = {
-        ...prev,
-        [categoryKey]: isComingSoon,
-      };
-      try {
-        localStorage.setItem('roshis_main_coming_soon_v1', JSON.stringify(next));
-      } catch {}
-      saveStoreStateToServer({ mainCategoryComingSoon: next }).catch(() => {});
-      return next;
-    });
+    const next = {
+      ...mainCategoryComingSoon,
+      [categoryKey]: isComingSoon,
+    };
     const labelMap: Record<string, string> = {
       men: 'Men',
       kids: 'Kids',
@@ -2377,12 +2430,18 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       'herbal-oil': 'Hair Care',
     };
     const displayName = labelMap[categoryKey] || categoryKey;
-    showToast(
-      isComingSoon
-        ? `Coming Soon activated for ${displayName}. Storefront products are hidden.`
-        : `Live products restored for ${displayName}.`,
-      'success'
-    );
+    void persistStateSlice({ mainCategoryComingSoon: next }, 'Coming Soon setting', () => {
+      setMainCategoryComingSoon(next);
+      try {
+        localStorage.setItem('roshis_main_coming_soon_v1', JSON.stringify(next));
+      } catch {}
+      showToast(
+        isComingSoon
+          ? `Coming Soon activated for ${displayName}. Storefront products are hidden.`
+          : `Live products restored for ${displayName}.`,
+        'success'
+      );
+    });
   };
 
   // ✦ Section 1: Dedicated Main Category Images (Strictly Homepage Cover Cards) ✦
@@ -2409,30 +2468,33 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   const updateMainCategoryImage = async (categoryId: string, imageUrl: string) => {
     const key = normalizeDepartmentKey(categoryId);
     const next = { ...mainCategoryImages, [key]: imageUrl };
+    const existingVisuals = storeSettings.categoryVisuals || {};
+    const syncedSettings: StoreSettings = {
+      ...storeSettings,
+      categoryVisuals: {
+        ...existingVisuals,
+        [key]: {
+          ...(existingVisuals[key] || {}),
+          image: imageUrl,
+        },
+      },
+    };
+    const res = await persistStateSlice(
+      {
+        mainCategoryImages: next,
+        storeSettings: syncedSettings,
+      },
+      'main category image'
+    );
+    if (!res.ok) {
+      throw new Error(res.error || 'Failed to save main category image to the database.');
+    }
     setMainCategoryImages(next);
+    setStoreSettings(syncedSettings);
     try {
       localStorage.setItem('roshis_main_category_images_v1', JSON.stringify(next));
+      localStorage.setItem('roshis_settings_v2', JSON.stringify(syncedSettings));
     } catch {}
-    let syncedSettings: StoreSettings | undefined;
-    setStoreSettings((prev) => {
-      const existingVisuals = prev.categoryVisuals || {};
-      const nextSettings: StoreSettings = {
-        ...prev,
-        categoryVisuals: {
-          ...existingVisuals,
-          [key]: {
-            ...(existingVisuals[key] || {}),
-            image: imageUrl,
-          },
-        },
-      };
-      syncedSettings = nextSettings;
-      return nextSettings;
-    });
-    await saveStoreStateToServer({
-      mainCategoryImages: next,
-      ...(syncedSettings ? { storeSettings: syncedSettings } : {}),
-    });
     showToast(`Homepage cover image for ${key.toUpperCase()} saved permanently!`, 'success');
   };
 
@@ -2440,30 +2502,33 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     const key = normalizeDepartmentKey(categoryId);
     const defaultImg = DEFAULT_MAIN_CATEGORY_IMAGES[key] || '';
     const next = { ...mainCategoryImages, [key]: defaultImg };
+    const existingVisuals = storeSettings.categoryVisuals || {};
+    const syncedSettings: StoreSettings = {
+      ...storeSettings,
+      categoryVisuals: {
+        ...existingVisuals,
+        [key]: {
+          ...(existingVisuals[key] || {}),
+          image: defaultImg,
+        },
+      },
+    };
+    const res = await persistStateSlice(
+      {
+        mainCategoryImages: next,
+        storeSettings: syncedSettings,
+      },
+      'main category image reset'
+    );
+    if (!res.ok) {
+      throw new Error(res.error || 'Failed to reset main category image in the database.');
+    }
     setMainCategoryImages(next);
+    setStoreSettings(syncedSettings);
     try {
       localStorage.setItem('roshis_main_category_images_v1', JSON.stringify(next));
+      localStorage.setItem('roshis_settings_v2', JSON.stringify(syncedSettings));
     } catch {}
-    let syncedSettings: StoreSettings | undefined;
-    setStoreSettings((prev) => {
-      const existingVisuals = prev.categoryVisuals || {};
-      const nextSettings: StoreSettings = {
-        ...prev,
-        categoryVisuals: {
-          ...existingVisuals,
-          [key]: {
-            ...(existingVisuals[key] || {}),
-            image: defaultImg,
-          },
-        },
-      };
-      syncedSettings = nextSettings;
-      return nextSettings;
-    });
-    await saveStoreStateToServer({
-      mainCategoryImages: next,
-      ...(syncedSettings ? { storeSettings: syncedSettings } : {}),
-    });
     showToast(`Reset homepage cover image for ${key.toUpperCase()} to default.`, 'info');
   };
 
@@ -2493,83 +2558,85 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     const dept = department ? normalizeDepartmentKey(department) : undefined;
     const canonId = dept ? normalizeSubcategoryKey(dept, subcategoryId) : subcategoryId.toLowerCase().trim();
     const next = { ...subcategoryImages, [canonId]: imageUrl };
+
+    const nextCats = categories.map((c) => {
+      const deptMatch = !dept || normalizeDepartmentKey(c.department) === dept;
+      const cCanon = dept ? normalizeSubcategoryKey(dept, c.id || c.name) : c.id.toLowerCase();
+      const match = deptMatch && (cCanon === canonId || c.id.toLowerCase() === canonId || c.name.toLowerCase() === canonId);
+      if (match) return { ...c, image: imageUrl };
+      if (c.subcategories && Array.isArray(c.subcategories)) {
+        return {
+          ...c,
+          subcategories: c.subcategories.map((s) =>
+            s.id.toLowerCase() === canonId || s.name.toLowerCase() === canonId
+              ? { ...s, image: imageUrl }
+              : s
+          ),
+        };
+      }
+      return c;
+    });
+
+    const payload: Record<string, any> = {
+      subcategoryImages: next,
+      categories: nextCats,
+    };
+
+    let nextWomen: Record<string, WomenCategoryVisual> | undefined;
+    if (dept === 'women' || (!dept && (canonId.includes('kurta') || canonId === 'two-piece' || canonId === 'three-piece' || canonId === 'western' || canonId === 'cord-set' || canonId === 'inner-wear' || canonId === 'bottom'))) {
+      nextWomen = {
+        ...womenCategoryVisuals,
+        [canonId]: { ...(womenCategoryVisuals[canonId] || DEFAULT_WOMEN_CATEGORY_VISUALS[canonId] || {}), image: imageUrl },
+      };
+      payload.womenCategoryVisuals = nextWomen;
+    }
+
+    let nextMen: Record<string, MenCategoryVisual> | undefined;
+    if (dept === 'men') {
+      nextMen = {
+        ...menCategoryVisuals,
+        [canonId]: { ...(menCategoryVisuals[canonId] || DEFAULT_MEN_CATEGORY_VISUALS[canonId] || {}), image: imageUrl },
+      };
+      if (canonId === 'kameez-shalwar') {
+        nextMen['shalwar-suit'] = { ...(nextMen['shalwar-suit'] || nextMen[canonId]), image: imageUrl };
+      }
+      payload.menCategoryVisuals = nextMen;
+    }
+
+    let nextHair: HairCareCategoryItem[] | undefined;
+    if (dept === 'herbal-oil') {
+      nextHair = hairCareSubcategories.map((h) =>
+        normalizeSubcategoryKey('herbal-oil', h.id || h.name) === canonId
+          ? { ...h, image: imageUrl }
+          : h
+      );
+      payload.hairCareSubcategories = nextHair;
+    }
+
+    let nextAcc: AccessoryCategoryItem[] | undefined;
+    if (dept === 'accessories') {
+      nextAcc = accessorySubcategories.map((a) =>
+        normalizeSubcategoryKey('accessories', a.id || a.name) === canonId
+          ? { ...a, image: imageUrl }
+          : a
+      );
+      payload.accessorySubcategories = nextAcc;
+    }
+
+    const res = await persistStateSlice(payload, 'subcategory image');
+    if (!res.ok) {
+      throw new Error(res.error || 'Failed to save subcategory image to the database.');
+    }
+
     setSubcategoryImages(next);
+    setCategories(nextCats);
+    if (nextWomen) setWomenCategoryVisuals(nextWomen);
+    if (nextMen) setMenCategoryVisuals(nextMen);
+    if (nextHair) setHairCareSubcategories(nextHair);
+    if (nextAcc) setAccessorySubcategories(nextAcc);
     try {
       localStorage.setItem('roshis_subcategory_images_v1', JSON.stringify(next));
     } catch {}
-
-    // Update in categories array without touching main category image
-    setCategories((prev) =>
-      prev.map((c) => {
-        const deptMatch = !dept || normalizeDepartmentKey(c.department) === dept;
-        const cCanon = dept ? normalizeSubcategoryKey(dept, c.id || c.name) : c.id.toLowerCase();
-        const match = deptMatch && (cCanon === canonId || c.id.toLowerCase() === canonId || c.name.toLowerCase() === canonId);
-        if (match) return { ...c, image: imageUrl };
-        if (c.subcategories && Array.isArray(c.subcategories)) {
-          return {
-            ...c,
-            subcategories: c.subcategories.map((s) =>
-              s.id.toLowerCase() === canonId || s.name.toLowerCase() === canonId
-                ? { ...s, image: imageUrl }
-                : s
-            ),
-          };
-        }
-        return c;
-      })
-    );
-
-    // Sync department-specific visual states
-    if (dept === 'women' || (!dept && (canonId.includes('kurta') || canonId === 'two-piece' || canonId === 'three-piece' || canonId === 'western' || canonId === 'cord-set' || canonId === 'inner-wear' || canonId === 'bottom'))) {
-      setWomenCategoryVisuals((prev) => {
-        const updated = {
-          ...prev,
-          [canonId]: { ...(prev[canonId] || DEFAULT_WOMEN_CATEGORY_VISUALS[canonId] || {}), image: imageUrl },
-        };
-        saveStoreStateToServer({ womenCategoryVisuals: updated }).catch(() => {});
-        return updated;
-      });
-    }
-
-    if (dept === 'men') {
-      setMenCategoryVisuals((prev) => {
-        const updated = {
-          ...prev,
-          [canonId]: { ...(prev[canonId] || DEFAULT_MEN_CATEGORY_VISUALS[canonId] || {}), image: imageUrl },
-        };
-        if (canonId === 'kameez-shalwar') {
-          updated['shalwar-suit'] = { ...(updated['shalwar-suit'] || updated[canonId]), image: imageUrl };
-        }
-        saveStoreStateToServer({ menCategoryVisuals: updated }).catch(() => {});
-        return updated;
-      });
-    }
-
-    if (dept === 'herbal-oil') {
-      setHairCareSubcategories((prev) => {
-        const updated = prev.map((h) =>
-          normalizeSubcategoryKey('herbal-oil', h.id || h.name) === canonId
-            ? { ...h, image: imageUrl }
-            : h
-        );
-        saveStoreStateToServer({ hairCareSubcategories: updated }).catch(() => {});
-        return updated;
-      });
-    }
-
-    if (dept === 'accessories') {
-      setAccessorySubcategories((prev) => {
-        const updated = prev.map((a) =>
-          normalizeSubcategoryKey('accessories', a.id || a.name) === canonId
-            ? { ...a, image: imageUrl }
-            : a
-        );
-        saveStoreStateToServer({ accessorySubcategories: updated }).catch(() => {});
-        return updated;
-      });
-    }
-
-    await saveStoreStateToServer({ subcategoryImages: next });
     showToast(`Subcategory image for "${subcategoryId}" saved permanently!`, 'success');
   };
 
@@ -2580,56 +2647,59 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     const next = { ...subcategoryImages };
     delete next[canonId];
     delete next[subcategoryId.toLowerCase().trim()];
-    setSubcategoryImages(next);
-    try {
-      localStorage.setItem('roshis_subcategory_images_v1', JSON.stringify(next));
-    } catch {}
+
+    const payload: Record<string, any> = { subcategoryImages: next };
+    let nextCats: StoreCategory[] | undefined;
+    let nextWomen: Record<string, WomenCategoryVisual> | undefined;
+    let nextMen: Record<string, MenCategoryVisual> | undefined;
+    let nextHair: HairCareCategoryItem[] | undefined;
+    let nextAcc: AccessoryCategoryItem[] | undefined;
 
     if (defaultImg && dept) {
-      setCategories((prev) =>
-        prev.map((c) =>
-          normalizeDepartmentKey(c.department) === dept && normalizeSubcategoryKey(dept, c.id || c.name) === canonId
-            ? { ...c, image: defaultImg }
-            : c
-        )
+      nextCats = categories.map((c) =>
+        normalizeDepartmentKey(c.department) === dept && normalizeSubcategoryKey(dept, c.id || c.name) === canonId
+          ? { ...c, image: defaultImg }
+          : c
       );
+      payload.categories = nextCats;
       if (dept === 'women' && DEFAULT_WOMEN_CATEGORY_VISUALS[canonId]) {
-        setWomenCategoryVisuals((prev) => {
-          const updated = { ...prev, [canonId]: { ...DEFAULT_WOMEN_CATEGORY_VISUALS[canonId] } };
-          saveStoreStateToServer({ womenCategoryVisuals: updated }).catch(() => {});
-          return updated;
-        });
+        nextWomen = { ...womenCategoryVisuals, [canonId]: { ...DEFAULT_WOMEN_CATEGORY_VISUALS[canonId] } };
+        payload.womenCategoryVisuals = nextWomen;
       }
       if (dept === 'men' && DEFAULT_MEN_CATEGORY_VISUALS[canonId]) {
-        setMenCategoryVisuals((prev) => {
-          const updated = { ...prev, [canonId]: { ...DEFAULT_MEN_CATEGORY_VISUALS[canonId] } };
-          saveStoreStateToServer({ menCategoryVisuals: updated }).catch(() => {});
-          return updated;
-        });
+        nextMen = { ...menCategoryVisuals, [canonId]: { ...DEFAULT_MEN_CATEGORY_VISUALS[canonId] } };
+        payload.menCategoryVisuals = nextMen;
       }
       if (dept === 'herbal-oil') {
         const defHc = DEFAULT_HAIR_CARE_CATEGORY_ITEMS.find((d) => d.id === canonId);
         if (defHc) {
-          setHairCareSubcategories((prev) => {
-            const updated = prev.map((h) => (h.id === canonId ? { ...defHc } : h));
-            saveStoreStateToServer({ hairCareSubcategories: updated }).catch(() => {});
-            return updated;
-          });
+          nextHair = hairCareSubcategories.map((h) => (h.id === canonId ? { ...defHc } : h));
+          payload.hairCareSubcategories = nextHair;
         }
       }
       if (dept === 'accessories') {
         const defAcc = DEFAULT_ACCESSORY_CATEGORY_ITEMS.find((d) => d.id === canonId);
         if (defAcc) {
-          setAccessorySubcategories((prev) => {
-            const updated = prev.map((a) => (a.id === canonId ? { ...defAcc } : a));
-            saveStoreStateToServer({ accessorySubcategories: updated }).catch(() => {});
-            return updated;
-          });
+          nextAcc = accessorySubcategories.map((a) => (a.id === canonId ? { ...defAcc } : a));
+          payload.accessorySubcategories = nextAcc;
         }
       }
     }
 
-    await saveStoreStateToServer({ subcategoryImages: next });
+    const res = await persistStateSlice(payload, 'subcategory image reset');
+    if (!res.ok) {
+      throw new Error(res.error || 'Failed to reset subcategory image in the database.');
+    }
+
+    setSubcategoryImages(next);
+    if (nextCats) setCategories(nextCats);
+    if (nextWomen) setWomenCategoryVisuals(nextWomen);
+    if (nextMen) setMenCategoryVisuals(nextMen);
+    if (nextHair) setHairCareSubcategories(nextHair);
+    if (nextAcc) setAccessorySubcategories(nextAcc);
+    try {
+      localStorage.setItem('roshis_subcategory_images_v1', JSON.stringify(next));
+    } catch {}
     showToast(`Reset subcategory image for "${subcategoryId}".`, 'info');
   };
 
@@ -2660,11 +2730,6 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     } catch (e) {
       console.warn('Failed to save categories:', e);
     }
-    if (!isServerHydratedRef.current || !isAdminSessionActive()) return;
-    const timer = setTimeout(() => {
-      saveStoreStateToServer({ categories }).catch(() => {});
-    }, 600);
-    return () => clearTimeout(timer);
   }, [categories]);
 
   const addCategory = (categoryData: Omit<StoreCategory, 'id'> & { id?: string }) => {
@@ -2678,70 +2743,88 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       id: slug,
       order: categoryData.order || categories.length + 1,
     };
-    setCategories((prev) => {
-      const filtered = prev.filter((c) => c.id !== newCat.id);
-      return [...filtered, newCat];
+    const next = [...categories.filter((c) => c.id !== newCat.id), newCat];
+    void persistStateSlice({ categories: next }, 'new category', () => {
+      setCategories(next);
+      showToast(`Category "${newCat.name}" created successfully.`, 'success');
     });
-    showToast(`Category "${newCat.name}" created successfully.`, 'success');
   };
 
   const updateCategory = (id: string, updates: Partial<StoreCategory>) => {
-    setCategories((prev) => {
-      const updated = prev.map((cat) => {
-        const matches =
-          cat.id === id ||
-          (id === 'shalwar-suit' && (cat.id === 'kameez-shalwar' || cat.name.toLowerCase().includes('shalwar'))) ||
-          (id === 'kameez-shalwar' && (cat.id === 'shalwar-suit' || cat.name.toLowerCase().includes('shalwar')));
+    let nextSub: Record<string, string> | undefined;
+    let nextWomen: Record<string, WomenCategoryVisual> | undefined;
+    let nextMen: Record<string, MenCategoryVisual> | undefined;
+    let nextHair: HairCareCategoryItem[] | undefined;
+    let nextAcc: AccessoryCategoryItem[] | undefined;
 
-        if (matches) {
-          const u = { ...cat, ...updates };
-          if (updates.image !== undefined && updates.image.trim() !== '') {
-            const dept = normalizeDepartmentKey(cat.department);
-            const canonSub = normalizeSubcategoryKey(dept, cat.id || cat.name);
-            setSubcategoryImages((subPrev) => {
-              const nextSub = { ...subPrev, [canonSub]: updates.image! };
-              try {
-                localStorage.setItem('roshis_subcategory_images_v1', JSON.stringify(nextSub));
-              } catch {}
-              saveStoreStateToServer({ subcategoryImages: nextSub }).catch(() => {});
-              return nextSub;
-            });
-            if (dept === 'women' && DEFAULT_WOMEN_CATEGORY_VISUALS[canonSub]) {
-              setWomenCategoryVisuals((wPrev) => ({
-                ...wPrev,
-                [canonSub]: { ...(wPrev[canonSub] || DEFAULT_WOMEN_CATEGORY_VISUALS[canonSub]), image: updates.image! },
-              }));
-            }
-            if (dept === 'men' || DEFAULT_MEN_CATEGORY_VISUALS[canonSub]) {
-              setMenCategoryVisuals((mPrev) => ({
-                ...mPrev,
-                [canonSub]: { ...(mPrev[canonSub] || DEFAULT_MEN_CATEGORY_VISUALS[canonSub]), image: updates.image! },
-              }));
-            }
-            if (dept === 'herbal-oil') {
-              setHairCareSubcategories((hPrev) =>
-                hPrev.map((h) => (normalizeSubcategoryKey('herbal-oil', h.id || h.name) === canonSub ? { ...h, image: updates.image! } : h))
-              );
-            }
-            if (dept === 'accessories') {
-              setAccessorySubcategories((aPrev) =>
-                aPrev.map((a) => (normalizeSubcategoryKey('accessories', a.id || a.name) === canonSub ? { ...a, image: updates.image! } : a))
-              );
-            }
+    const updated = categories.map((cat) => {
+      const matches =
+        cat.id === id ||
+        (id === 'shalwar-suit' && (cat.id === 'kameez-shalwar' || cat.name.toLowerCase().includes('shalwar'))) ||
+        (id === 'kameez-shalwar' && (cat.id === 'shalwar-suit' || cat.name.toLowerCase().includes('shalwar')));
+
+      if (matches) {
+        const u = { ...cat, ...updates };
+        if (updates.image !== undefined && updates.image.trim() !== '') {
+          const dept = normalizeDepartmentKey(cat.department);
+          const canonSub = normalizeSubcategoryKey(dept, cat.id || cat.name);
+          nextSub = { ...(nextSub || subcategoryImages), [canonSub]: updates.image };
+          if (dept === 'women' && DEFAULT_WOMEN_CATEGORY_VISUALS[canonSub]) {
+            nextWomen = {
+              ...(nextWomen || womenCategoryVisuals),
+              [canonSub]: { ...(womenCategoryVisuals[canonSub] || DEFAULT_WOMEN_CATEGORY_VISUALS[canonSub]), image: updates.image },
+            };
           }
-          return u;
+          if (dept === 'men' || DEFAULT_MEN_CATEGORY_VISUALS[canonSub]) {
+            nextMen = {
+              ...(nextMen || menCategoryVisuals),
+              [canonSub]: { ...(menCategoryVisuals[canonSub] || DEFAULT_MEN_CATEGORY_VISUALS[canonSub]), image: updates.image },
+            };
+          }
+          if (dept === 'herbal-oil') {
+            nextHair = (nextHair || hairCareSubcategories).map((h) =>
+              normalizeSubcategoryKey('herbal-oil', h.id || h.name) === canonSub ? { ...h, image: updates.image! } : h
+            );
+          }
+          if (dept === 'accessories') {
+            nextAcc = (nextAcc || accessorySubcategories).map((a) =>
+              normalizeSubcategoryKey('accessories', a.id || a.name) === canonSub ? { ...a, image: updates.image! } : a
+            );
+          }
         }
-        return cat;
-      });
+        return u;
+      }
+      return cat;
+    });
 
-      saveStoreStateToServer({ categories: updated }).catch(() => {});
-      return updated;
+    const payload: Record<string, any> = { categories: updated };
+    if (nextSub) payload.subcategoryImages = nextSub;
+    if (nextWomen) payload.womenCategoryVisuals = nextWomen;
+    if (nextMen) payload.menCategoryVisuals = nextMen;
+    if (nextHair) payload.hairCareSubcategories = nextHair;
+    if (nextAcc) payload.accessorySubcategories = nextAcc;
+
+    void persistStateSlice(payload, 'category update', () => {
+      setCategories(updated);
+      if (nextSub) {
+        setSubcategoryImages(nextSub);
+        try {
+          localStorage.setItem('roshis_subcategory_images_v1', JSON.stringify(nextSub));
+        } catch {}
+      }
+      if (nextWomen) setWomenCategoryVisuals(nextWomen);
+      if (nextMen) setMenCategoryVisuals(nextMen);
+      if (nextHair) setHairCareSubcategories(nextHair);
+      if (nextAcc) setAccessorySubcategories(nextAcc);
     });
   };
 
   const deleteCategory = (id: string) => {
-    setCategories((prev) => prev.filter((cat) => cat.id !== id));
-    showToast(`Category removed.`, 'info');
+    const next = categories.filter((cat) => cat.id !== id);
+    void persistStateSlice({ categories: next }, 'category deletion', () => {
+      setCategories(next);
+      showToast(`Category removed.`, 'info');
+    });
   };
 
   const isCategoryComingSoon = (category: string, subcategoryOrName?: string | null): boolean => {
@@ -2877,11 +2960,6 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     } catch (e) {
       console.warn('Failed to save orders:', e);
     }
-    if (!isServerHydratedRef.current || !isAdminSessionActive()) return;
-    const timer = setTimeout(() => {
-      saveStoreStateToServer({ orders }).catch(() => {});
-    }, 600);
-    return () => clearTimeout(timer);
   }, [orders]);
 
   useEffect(() => {
@@ -2890,11 +2968,6 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     } catch (e) {
       console.warn('Failed to save reviews:', e);
     }
-    if (!isServerHydratedRef.current) return;
-    const timer = setTimeout(() => {
-      saveStoreStateToServer({ reviews }).catch(() => {});
-    }, 600);
-    return () => clearTimeout(timer);
   }, [reviews]);
 
   useEffect(() => {
@@ -2903,11 +2976,6 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     } catch (e) {
       console.warn('Failed to save coupons:', e);
     }
-    if (!isServerHydratedRef.current || !isAdminSessionActive()) return;
-    const timer = setTimeout(() => {
-      saveStoreStateToServer({ coupons }).catch(() => {});
-    }, 600);
-    return () => clearTimeout(timer);
   }, [coupons]);
 
   useEffect(() => {
@@ -2933,11 +3001,6 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     } catch (e) {
       console.warn('Failed to save subscribers:', e);
     }
-    if (!isServerHydratedRef.current) return;
-    const timer = setTimeout(() => {
-      saveStoreStateToServer({ subscribers }).catch(() => {});
-    }, 600);
-    return () => clearTimeout(timer);
   }, [subscribers]);
 
   useEffect(() => {
@@ -2950,11 +3013,6 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     } catch (e) {
       console.warn('Failed to save homepage top banners:', e);
     }
-    if (!isServerHydratedRef.current || !isAdminSessionActive()) return;
-    const timer = setTimeout(() => {
-      saveStoreStateToServer({ homepageTopBanners }).catch(() => {});
-    }, 600);
-    return () => clearTimeout(timer);
   }, [homepageTopBanners]);
 
   // Gentle Web Audio tone for luxury order status alert
@@ -3007,6 +3065,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       removeToast(id);
     }, duration);
   };
+  toastFnRef.current = showToast;
 
   const removeToast = (id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -3427,25 +3486,21 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
 
   // Reviews
   const addReview = (newReviewData: Omit<Review, 'id' | 'date' | 'isApproved'>) => {
-    let isUpdate = false;
-    setReviews((prev) => {
-      const existingIdx = prev.findIndex(
-        (r) =>
-          (newReviewData.orderId && r.orderId === newReviewData.orderId && r.productId === newReviewData.productId) ||
-          (!newReviewData.orderId && r.productId === newReviewData.productId && r.firstName.toLowerCase() === newReviewData.firstName.toLowerCase())
-      );
-
-      if (existingIdx !== -1) {
-        isUpdate = true;
-        const updated = [...prev];
-        updated[existingIdx] = {
-          ...updated[existingIdx],
-          ...newReviewData,
-          date: new Date().toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' }),
-        };
-        return updated;
-      }
-
+    const existingIdx = reviews.findIndex(
+      (r) =>
+        (newReviewData.orderId && r.orderId === newReviewData.orderId && r.productId === newReviewData.productId) ||
+        (!newReviewData.orderId && r.productId === newReviewData.productId && r.firstName.toLowerCase() === newReviewData.firstName.toLowerCase())
+    );
+    const isUpdate = existingIdx !== -1;
+    let nextReviews: Review[];
+    if (isUpdate) {
+      nextReviews = [...reviews];
+      nextReviews[existingIdx] = {
+        ...nextReviews[existingIdx],
+        ...newReviewData,
+        date: new Date().toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' }),
+      };
+    } else {
       const newRev: Review = {
         ...newReviewData,
         id: `rev-${Date.now()}-${Math.random().toString(36).substring(2, 5)}`,
@@ -3453,8 +3508,10 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         isApproved: true, // Auto-approve verified customer reviews
         isInternalDemo: false,
       };
-      return [newRev, ...prev];
-    });
+      nextReviews = [newRev, ...reviews];
+    }
+    setReviews(nextReviews);
+    void persistStateSlice({ reviews: nextReviews }, 'customer review');
 
     // Update product rating and review count in products list
     setProducts((prev) =>
@@ -3507,7 +3564,9 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       email: trimmed,
       subscribedAt: new Date().toISOString(),
     };
-    setSubscribers((prev) => [newSub, ...prev]);
+    const nextSubscribers = [newSub, ...subscribers];
+    setSubscribers(nextSubscribers);
+    void persistStateSlice({ subscribers: nextSubscribers }, 'newsletter subscription');
     showToast('Welcome to ROSHI’S! You are now subscribed to our private edits.');
     return { success: true, message: 'Thank you for subscribing!' };
   };
@@ -3574,6 +3633,16 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   };
 
   // Admin Actions (server-authoritative — never show fake success before server confirmation)
+  const commitAuthoritativeProducts = (authoritativeList: Product[]) => {
+    hasServerProductsLoadedRef.current = true;
+    lastSyncAtRef.current = Date.now();
+    setProducts(authoritativeList);
+    try {
+      localStorage.setItem('roshis_products_v20', JSON.stringify(authoritativeList));
+    } catch {}
+    persistProductsCatalog(authoritativeList);
+  };
+
   const addProduct = async (
     prodData: Omit<Product, 'id' | 'createdAt'>
   ): Promise<SaveApiResult<Product>> => {
@@ -3593,11 +3662,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     const authoritativeList = Array.isArray(res.data?.products)
       ? (res.data!.products as Product[])
       : [newProduct, ...products];
-    setProducts(authoritativeList);
-    try {
-      localStorage.setItem('roshis_products_v20', JSON.stringify(authoritativeList));
-    } catch {}
-    persistProductsCatalog(authoritativeList);
+    commitAuthoritativeProducts(authoritativeList);
     return { ok: true, data: (res.data?.savedProduct as Product) || newProduct };
   };
 
@@ -3607,6 +3672,9 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   ): Promise<SaveApiResult<Product>> => {
     const res = await updateSingleProductOnServer(id, updates);
     if (!res.ok) {
+      if (res.status === 404 && Array.isArray(res.data?.products)) {
+        commitAuthoritativeProducts(res.data!.products as Product[]);
+      }
       showToast(res.error || 'Failed to update product on server database.', 'error');
       return { ok: false, error: res.error, status: res.status, quotaExceeded: res.quotaExceeded };
     }
@@ -3614,11 +3682,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     const authoritativeList = Array.isArray(res.data?.products)
       ? (res.data!.products as Product[])
       : products.map((p) => (p.id === id ? { ...p, ...updates, id } : p));
-    setProducts(authoritativeList);
-    try {
-      localStorage.setItem('roshis_products_v20', JSON.stringify(authoritativeList));
-    } catch {}
-    persistProductsCatalog(authoritativeList);
+    commitAuthoritativeProducts(authoritativeList);
     return { ok: true, data: res.data?.product as Product };
   };
 
@@ -3655,11 +3719,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       return false;
     }
     const authoritativeList = Array.isArray(res.data) ? (res.data as Product[]) : updatedProducts;
-    setProducts(authoritativeList);
-    try {
-      localStorage.setItem('roshis_products_v20', JSON.stringify(authoritativeList));
-    } catch {}
-    persistProductsCatalog(authoritativeList);
+    commitAuthoritativeProducts(authoritativeList);
     return true;
   };
 
@@ -3682,11 +3742,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     const authoritativeList = Array.isArray(res.data?.products)
       ? (res.data!.products as Product[])
       : [duplicated, ...products];
-    setProducts(authoritativeList);
-    try {
-      localStorage.setItem('roshis_products_v20', JSON.stringify(authoritativeList));
-    } catch {}
-    persistProductsCatalog(authoritativeList);
+    commitAuthoritativeProducts(authoritativeList);
     showToast(`Duplicated "${target.name}" and saved to server.`);
     return { ok: true, data: duplicated };
   };
@@ -3694,17 +3750,16 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   const deleteProduct = async (id: string): Promise<SaveApiResult<void>> => {
     const res = await deleteSingleProductOnServer(id);
     if (!res.ok) {
+      if (res.status === 404 && Array.isArray(res.data?.products)) {
+        commitAuthoritativeProducts(res.data!.products as Product[]);
+      }
       showToast(res.error || 'Failed to delete product from server database.', 'error');
       return { ok: false, error: res.error, status: res.status, quotaExceeded: res.quotaExceeded };
     }
     const authoritativeList = Array.isArray(res.data?.products)
       ? (res.data!.products as Product[])
       : products.filter((p) => p.id !== id);
-    setProducts(authoritativeList);
-    try {
-      localStorage.setItem('roshis_products_v20', JSON.stringify(authoritativeList));
-    } catch {}
-    persistProductsCatalog(authoritativeList);
+    commitAuthoritativeProducts(authoritativeList);
     return { ok: true };
   };
 
@@ -3720,26 +3775,25 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
 
   const updateOrderStatus = (orderId: string, status: OrderStatus, note?: string) => {
     const timestamp = new Date().toISOString();
-    let previousStatus: OrderStatus | undefined;
-    let targetOrder: Order | undefined;
+    const targetOrder = orders.find((o) => o.id === orderId);
+    const previousStatus = targetOrder?.status;
+    const updatedOrders = orders.map((o) => {
+      if (o.id === orderId) {
+        return {
+          ...o,
+          status,
+          statusHistory: [
+            ...o.statusHistory,
+            { status, timestamp, note: note || `Status updated to ${status}` },
+          ],
+        };
+      }
+      return o;
+    });
 
-    setOrders((prev) =>
-      prev.map((o) => {
-        if (o.id === orderId) {
-          previousStatus = o.status;
-          targetOrder = o;
-          return {
-            ...o,
-            status,
-            statusHistory: [
-              ...o.statusHistory,
-              { status, timestamp, note: note || `Status updated to ${status}` },
-            ],
-          };
-        }
-        return o;
-      })
-    );
+    void persistStateSlice({ orders: updatedOrders }, 'order status', () => {
+      setOrders(updatedOrders);
+    });
 
     // Trigger rich real-time order status toast notification
     if (targetOrder && previousStatus && previousStatus !== status) {
@@ -3825,35 +3879,34 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       createdAt: new Date().toISOString(),
     };
 
-    setOrders((prev) => {
-      const updated = prev.map((o) => {
-        if (o.id === orderId) {
-          newReturn.customerName = o.customer.fullName;
-          newReturn.customerEmail = o.customer.email;
-          newReturn.customerPhone = o.customer.phone;
-          return {
-            ...o,
-            returnRequest: newReturn,
-            statusHistory: [
-              ...o.statusHistory,
-              {
-                status: o.status,
-                timestamp: new Date().toISOString(),
-                note: `Return/Exchange request submitted (${rmaCode}): ${requestData.overallReason}`,
-              },
-            ],
-          };
-        }
-        return o;
-      });
-
-      try {
-        localStorage.setItem('roshis_orders_v2', JSON.stringify(updated));
-      } catch {}
-
-      saveStoreStateToServer({ orders: updated }).catch(() => {});
-      return updated;
+    const updatedOrders = orders.map((o) => {
+      if (o.id === orderId) {
+        newReturn.customerName = o.customer.fullName;
+        newReturn.customerEmail = o.customer.email;
+        newReturn.customerPhone = o.customer.phone;
+        return {
+          ...o,
+          returnRequest: newReturn,
+          statusHistory: [
+            ...o.statusHistory,
+            {
+              status: o.status,
+              timestamp: new Date().toISOString(),
+              note: `Return/Exchange request submitted (${rmaCode}): ${requestData.overallReason}`,
+            },
+          ],
+        };
+      }
+      return o;
     });
+
+    const saveRes = await persistStateSlice({ orders: updatedOrders }, 'return request');
+    if (saveRes.ok) {
+      setOrders(updatedOrders);
+      try {
+        localStorage.setItem('roshis_orders_v2', JSON.stringify(updatedOrders));
+      } catch {}
+    }
 
     try {
       await fetch('/api/returns', {
@@ -3861,38 +3914,51 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(newReturn),
       });
-    } catch {}
+    } catch (err) {
+      console.error('[Return Request] /api/returns failed:', err);
+    }
 
     return rmaCode;
   };
 
   const updateReviewApproval = (reviewId: string, approved: boolean) => {
-    setReviews((prev) =>
-      prev.map((r) => (r.id === reviewId ? { ...r, isApproved: approved } : r))
-    );
-    showToast(`Review ${approved ? 'approved' : 'hidden'}.`);
+    const next = reviews.map((r) => (r.id === reviewId ? { ...r, isApproved: approved } : r));
+    void persistStateSlice({ reviews: next }, 'review approval', () => {
+      setReviews(next);
+      showToast(`Review ${approved ? 'approved' : 'hidden'}.`);
+    });
   };
 
   const deleteReview = (reviewId: string) => {
-    setReviews((prev) => prev.filter((r) => r.id !== reviewId));
-    showToast('Review deleted.', 'info');
+    const next = reviews.filter((r) => r.id !== reviewId);
+    void persistStateSlice({ reviews: next }, 'review deletion', () => {
+      setReviews(next);
+      showToast('Review deleted.', 'info');
+    });
   };
 
   const addCoupon = (coupon: Coupon) => {
-    setCoupons((prev) => [...prev, coupon]);
-    showToast(`Coupon ${coupon.code} created.`);
+    const next = [...coupons, coupon];
+    void persistStateSlice({ coupons: next }, 'coupon creation', () => {
+      setCoupons(next);
+      showToast(`Coupon ${coupon.code} created.`);
+    });
   };
 
   const toggleCouponActive = (code: string) => {
-    setCoupons((prev) =>
-      prev.map((c) => (c.code === code ? { ...c, active: !c.active } : c))
-    );
-    showToast('Coupon status updated.');
+    const next = coupons.map((c) => (c.code === code ? { ...c, active: !c.active } : c));
+    void persistStateSlice({ coupons: next }, 'coupon status', () => {
+      setCoupons(next);
+      showToast('Coupon status updated.');
+    });
   };
 
   const deleteCoupon = (code: string) => {
-    setCoupons((prev) => prev.filter((c) => c.code !== code));
-    showToast('Coupon deleted.', 'info');
+    const next = coupons.filter((c) => c.code !== code);
+    void persistStateSlice({ coupons: next }, 'coupon deletion', () => {
+      setCoupons(next);
+      showToast('Coupon deleted.', 'info');
+    });
   };
 
   const updateStoreSettings = async (
@@ -3958,79 +4024,86 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
 
   const updateHomepageTopBanner = (
     idOrUpdates: string | Partial<HomepageTopBanner>,
-    maybeUpdates?: Partial<HomepageTopBanner>
+    maybeUpdates?: Partial<HomepageTopBanner>,
+    options?: { skipServerSync?: boolean }
   ) => {
+    let updated: HomepageTopBanner[];
     if (typeof idOrUpdates === 'string') {
       const id = idOrUpdates;
       const updates = maybeUpdates || {};
-      setHomepageTopBanners((prev) => {
-        const updated = prev.map((b) => (b.id === id ? { ...b, ...updates } : b));
-        saveStoreStateToServer({ homepageTopBanners: updated }).catch(() => {});
-        return updated;
-      });
-      showToast('Banner updated successfully.');
+      updated = homepageTopBanners.map((b) => (b.id === id ? { ...b, ...updates } : b));
     } else {
       const updates = idOrUpdates;
-      setHomepageTopBanners((prev) => {
-        let updated: HomepageTopBanner[];
-        if (prev.length === 0) {
-          updated = [{ ...INITIAL_HOMEPAGE_TOP_BANNER, ...updates, id: 'banner-01', order: 1 }];
-        } else {
-          updated = prev.map((b, idx) => (idx === 0 ? { ...b, ...updates } : b));
-        }
-        saveStoreStateToServer({ homepageTopBanners: updated }).catch(() => {});
-        return updated;
-      });
-      showToast('Banner updated successfully.');
+      updated =
+        homepageTopBanners.length === 0
+          ? [{ ...INITIAL_HOMEPAGE_TOP_BANNER, ...updates, id: 'banner-01', order: 1 }]
+          : homepageTopBanners.map((b, idx) => (idx === 0 ? { ...b, ...updates } : b));
     }
+    if (options?.skipServerSync) {
+      setHomepageTopBanners(updated);
+      return;
+    }
+    void persistStateSlice({ homepageTopBanners: updated }, 'homepage banner', () => {
+      setHomepageTopBanners(updated);
+      showToast('Banner updated successfully.');
+    });
   };
 
   const addHomepageTopBanner = (bannerData: Omit<HomepageTopBanner, 'id' | 'order'>) => {
-    setHomepageTopBanners((prev) => {
-      const maxOrder = prev.reduce((max, b) => Math.max(max, b.order || 0), 0);
-      const newBanner: HomepageTopBanner = {
-        ...bannerData,
-        id: `banner-${Date.now()}`,
-        order: maxOrder + 1,
-      };
-      return [...prev, newBanner];
+    const maxOrder = homepageTopBanners.reduce((max, b) => Math.max(max, b.order || 0), 0);
+    const newBanner: HomepageTopBanner = {
+      ...bannerData,
+      id: `banner-${Date.now()}`,
+      order: maxOrder + 1,
+    };
+    const next = [...homepageTopBanners, newBanner];
+    void persistStateSlice({ homepageTopBanners: next }, 'new homepage banner', () => {
+      setHomepageTopBanners(next);
+      showToast('New promotional banner created.');
     });
-    showToast('New promotional banner created.');
   };
 
   const deleteHomepageTopBanner = (id: string) => {
-    setHomepageTopBanners((prev) => {
-      if (prev.length <= 1) {
-        showToast('At least one banner must be kept.', 'error');
-        return prev;
-      }
-      return prev.filter((b) => b.id !== id);
+    if (homepageTopBanners.length <= 1) {
+      showToast('At least one banner must be kept.', 'error');
+      return;
+    }
+    const next = homepageTopBanners.filter((b) => b.id !== id);
+    void persistStateSlice({ homepageTopBanners: next }, 'banner deletion', () => {
+      setHomepageTopBanners(next);
+      showToast('Banner deleted.', 'info');
     });
-    showToast('Banner deleted.', 'info');
   };
 
   const reorderHomepageTopBanners = (id: string, direction: 'up' | 'down') => {
-    setHomepageTopBanners((prev) => {
-      const sorted = [...prev].sort((a, b) => (a.order || 0) - (b.order || 0));
-      const idx = sorted.findIndex((b) => b.id === id);
-      if (idx === -1) return prev;
-      if (direction === 'up' && idx > 0) {
-        const currentOrder = sorted[idx].order;
-        sorted[idx].order = sorted[idx - 1].order;
-        sorted[idx - 1].order = currentOrder;
-      } else if (direction === 'down' && idx < sorted.length - 1) {
-        const currentOrder = sorted[idx].order;
-        sorted[idx].order = sorted[idx + 1].order;
-        sorted[idx + 1].order = currentOrder;
-      }
-      return [...sorted].sort((a, b) => (a.order || 0) - (b.order || 0));
+    const sorted = [...homepageTopBanners]
+      .sort((a, b) => (a.order || 0) - (b.order || 0))
+      .map((b) => ({ ...b }));
+    const idx = sorted.findIndex((b) => b.id === id);
+    if (idx === -1) return;
+    if (direction === 'up' && idx > 0) {
+      const currentOrder = sorted[idx].order;
+      sorted[idx].order = sorted[idx - 1].order;
+      sorted[idx - 1].order = currentOrder;
+    } else if (direction === 'down' && idx < sorted.length - 1) {
+      const currentOrder = sorted[idx].order;
+      sorted[idx].order = sorted[idx + 1].order;
+      sorted[idx + 1].order = currentOrder;
+    } else {
+      return;
+    }
+    const next = [...sorted].sort((a, b) => (a.order || 0) - (b.order || 0));
+    void persistStateSlice({ homepageTopBanners: next }, 'banner order', () => {
+      setHomepageTopBanners(next);
+      showToast('Banner order updated.');
     });
-    showToast('Banner order updated.');
   };
 
   const resetHomepageTopBanners = () => {
-    setHomepageTopBanners(INITIAL_HOMEPAGE_TOP_BANNERS);
-    showToast('Homepage banners reset to default.');
+    void persistStateSlice({ homepageTopBanners: INITIAL_HOMEPAGE_TOP_BANNERS }, 'banner reset', () => {
+      setHomepageTopBanners(INITIAL_HOMEPAGE_TOP_BANNERS);
+      showToast('Homepage banners reset to default.');
+    });
   };
 
   const resetHomepageTopBanner = resetHomepageTopBanners;
@@ -4064,11 +4137,6 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     } catch (e) {
       console.warn('Failed to save size charts to localStorage:', e);
     }
-    if (!isServerHydratedRef.current || !isAdminSessionActive()) return;
-    const timer = setTimeout(() => {
-      saveStoreStateToServer({ sizeCharts }).catch(() => {});
-    }, 600);
-    return () => clearTimeout(timer);
   }, [sizeCharts]);
 
   const addSizeChart = (chartData: Omit<CategorySizeChart, 'id' | 'updatedAt'>): CategorySizeChart => {
@@ -4077,28 +4145,35 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       id: `sc-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
       updatedAt: new Date().toISOString(),
     };
-    setSizeCharts((prev) => [newChart, ...prev]);
-    showToast(`Size chart "${newChart.title}" created successfully.`, 'success');
+    const next = [newChart, ...sizeCharts];
+    void persistStateSlice({ sizeCharts: next }, 'size chart', () => {
+      setSizeCharts(next);
+      showToast(`Size chart "${newChart.title}" created successfully.`, 'success');
+    });
     return newChart;
   };
 
   const updateSizeChart = (id: string, updates: Partial<CategorySizeChart>) => {
-    setSizeCharts((prev) =>
-      prev.map((sc) =>
-        sc.id === id
-          ? {
-              ...sc,
-              ...updates,
-              updatedAt: new Date().toISOString(),
-            }
-          : sc
-      )
+    const next = sizeCharts.map((sc) =>
+      sc.id === id
+        ? {
+            ...sc,
+            ...updates,
+            updatedAt: new Date().toISOString(),
+          }
+        : sc
     );
+    void persistStateSlice({ sizeCharts: next }, 'size chart update', () => {
+      setSizeCharts(next);
+    });
   };
 
   const deleteSizeChart = (id: string) => {
-    setSizeCharts((prev) => prev.filter((sc) => sc.id !== id));
-    showToast('Size chart deleted.', 'info');
+    const next = sizeCharts.filter((sc) => sc.id !== id);
+    void persistStateSlice({ sizeCharts: next }, 'size chart deletion', () => {
+      setSizeCharts(next);
+      showToast('Size chart deleted.', 'info');
+    });
   };
 
   const duplicateSizeChart = (id: string, newTitle?: string, newCategory?: string): CategorySizeChart => {
@@ -4123,29 +4198,35 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       rows: source?.rows ? JSON.parse(JSON.stringify(source.rows)) : [],
     };
 
-    setSizeCharts((prev) => [duplicated, ...prev]);
-    showToast(`Size chart duplicated as "${duplicated.title}".`, 'success');
+    const next = [duplicated, ...sizeCharts];
+    void persistStateSlice({ sizeCharts: next }, 'size chart duplicate', () => {
+      setSizeCharts(next);
+      showToast(`Size chart duplicated as "${duplicated.title}".`, 'success');
+    });
     return duplicated;
   };
 
   const publishSizeChart = (id: string, isPublished: boolean) => {
-    setSizeCharts((prev) =>
-      prev.map((sc) =>
-        sc.id === id
-          ? {
-              ...sc,
-              isPublished,
-              updatedAt: new Date().toISOString(),
-            }
-          : sc
-      )
+    const next = sizeCharts.map((sc) =>
+      sc.id === id
+        ? {
+            ...sc,
+            isPublished,
+            updatedAt: new Date().toISOString(),
+          }
+        : sc
     );
-    showToast(isPublished ? 'Size chart published to store.' : 'Size chart unpublished (draft mode).', 'info');
+    void persistStateSlice({ sizeCharts: next }, 'size chart publish status', () => {
+      setSizeCharts(next);
+      showToast(isPublished ? 'Size chart published to store.' : 'Size chart unpublished (draft mode).', 'info');
+    });
   };
 
   const resetSizeCharts = () => {
-    setSizeCharts(DEFAULT_SIZE_CHARTS);
-    showToast('Size charts reset to store defaults.', 'info');
+    void persistStateSlice({ sizeCharts: DEFAULT_SIZE_CHARTS }, 'size charts reset', () => {
+      setSizeCharts(DEFAULT_SIZE_CHARTS);
+      showToast('Size charts reset to store defaults.', 'info');
+    });
   };
 
   const getSizeChartForCategory = (category: string): CategorySizeChart | undefined => {
@@ -4209,11 +4290,6 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     } catch (e) {
       console.warn('Failed to save customized orders to localStorage:', e);
     }
-    if (!isServerHydratedRef.current) return;
-    const timer = setTimeout(() => {
-      saveStoreStateToServer({ customizedOrders }).catch(() => {});
-    }, 600);
-    return () => clearTimeout(timer);
   }, [customizedOrders]);
 
   const addCustomizedOrder = (
@@ -4228,43 +4304,50 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
-    setCustomizedOrders((prev) => [newRecord, ...prev]);
+    const next = [newRecord, ...customizedOrders];
+    setCustomizedOrders(next);
+    void persistStateSlice({ customizedOrders: next }, 'customized order');
     return newRecord;
   };
 
   const updateCustomizedOrderStatus = (id: string, status: CustomizedOrderStatus) => {
-    setCustomizedOrders((prev) =>
-      prev.map((ord) =>
-        ord.id === id
-          ? {
-              ...ord,
-              status,
-              updatedAt: new Date().toISOString(),
-            }
-          : ord
-      )
+    const next = customizedOrders.map((ord) =>
+      ord.id === id
+        ? {
+            ...ord,
+            status,
+            updatedAt: new Date().toISOString(),
+          }
+        : ord
     );
-    showToast(`Customized order status updated to ${status}.`, 'success');
+    void persistStateSlice({ customizedOrders: next }, 'customized order status', () => {
+      setCustomizedOrders(next);
+      showToast(`Customized order status updated to ${status}.`, 'success');
+    });
   };
 
   const updateCustomizedOrderNotes = (id: string, adminNotes: string) => {
-    setCustomizedOrders((prev) =>
-      prev.map((ord) =>
-        ord.id === id
-          ? {
-              ...ord,
-              adminNotes,
-              updatedAt: new Date().toISOString(),
-            }
-          : ord
-      )
+    const next = customizedOrders.map((ord) =>
+      ord.id === id
+        ? {
+            ...ord,
+            adminNotes,
+            updatedAt: new Date().toISOString(),
+          }
+        : ord
     );
-    showToast('Admin notes updated.', 'info');
+    void persistStateSlice({ customizedOrders: next }, 'customized order notes', () => {
+      setCustomizedOrders(next);
+      showToast('Admin notes updated.', 'info');
+    });
   };
 
   const deleteCustomizedOrder = (id: string) => {
-    setCustomizedOrders((prev) => prev.filter((ord) => ord.id !== id));
-    showToast('Customized order record removed.', 'info');
+    const next = customizedOrders.filter((ord) => ord.id !== id);
+    void persistStateSlice({ customizedOrders: next }, 'customized order deletion', () => {
+      setCustomizedOrders(next);
+      showToast('Customized order record removed.', 'info');
+    });
   };
 
   return (

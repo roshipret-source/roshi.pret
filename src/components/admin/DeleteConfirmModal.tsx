@@ -1,11 +1,13 @@
 import React from 'react';
-import { AlertTriangle, Trash2, X } from 'lucide-react';
+import { AlertTriangle, Loader2, Trash2, X } from 'lucide-react';
 
 interface DeleteConfirmModalProps {
   isOpen: boolean;
   title?: string;
   message?: string;
   itemName?: string;
+  isDeleting?: boolean;
+  error?: string | null;
   onConfirm: () => void;
   onCancel: () => void;
 }
@@ -15,6 +17,8 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
   title = 'Delete Confirmation',
   message = 'Are you sure you want to delete this? This action cannot be undone.',
   itemName,
+  isDeleting = false,
+  error = null,
   onConfirm,
   onCancel,
 }) => {
@@ -28,8 +32,10 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
             <AlertTriangle className="w-6 h-6" />
           </div>
           <button
+            type="button"
+            disabled={isDeleting}
             onClick={onCancel}
-            className="text-stone-400 hover:text-stone-700 p-1.5 rounded-lg hover:bg-stone-100 transition-colors"
+            className="text-stone-400 hover:text-stone-700 disabled:opacity-50 disabled:cursor-not-allowed p-1.5 rounded-lg hover:bg-stone-100 transition-colors"
           >
             <X className="w-5 h-5" />
           </button>
@@ -45,25 +51,45 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
           </p>
         )}
 
-        <p className="text-sm text-stone-600 mb-6 leading-relaxed">
+        <p className="text-sm text-stone-600 mb-4 leading-relaxed">
           {message}
         </p>
+
+        {error && (
+          <div
+            role="alert"
+            className="mb-4 p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-medium leading-relaxed"
+          >
+            {error}
+          </div>
+        )}
 
         <div className="flex items-center gap-3">
           <button
             type="button"
+            disabled={isDeleting}
             onClick={onCancel}
-            className="flex-1 py-3 px-4 border border-stone-300 rounded-xl text-stone-700 hover:bg-stone-100 font-medium text-sm transition-colors"
+            className="flex-1 py-3 px-4 border border-stone-300 rounded-xl text-stone-700 hover:bg-stone-100 disabled:opacity-50 disabled:cursor-not-allowed font-medium text-sm transition-colors"
           >
             No, Keep It
           </button>
           <button
             type="button"
+            disabled={isDeleting}
             onClick={onConfirm}
-            className="flex-1 py-3 px-4 bg-red-600 hover:bg-red-700 text-white rounded-xl font-medium text-sm transition-colors flex items-center justify-center gap-2 shadow-sm shadow-red-200"
+            className="flex-1 py-3 px-4 bg-red-600 hover:bg-red-700 disabled:opacity-60 disabled:cursor-not-allowed text-white rounded-xl font-medium text-sm transition-colors flex items-center justify-center gap-2 shadow-sm shadow-red-200"
           >
-            <Trash2 className="w-4 h-4" />
-            <span>Yes, Delete</span>
+            {isDeleting ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                <span>Deleting...</span>
+              </>
+            ) : (
+              <>
+                <Trash2 className="w-4 h-4" />
+                <span>{error ? 'Retry Delete' : 'Yes, Delete'}</span>
+              </>
+            )}
           </button>
         </div>
       </div>
