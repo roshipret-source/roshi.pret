@@ -87,25 +87,41 @@
     }
   },
   "firestore": {
+    "/store_state/main": {
+      "schema": "StoreState",
+      "description": "Global persistent store configuration, categories, slides, banners, and media settings"
+    },
+    "/store_state/products_catalog": {
+      "schema": "Product",
+      "description": "Authoritative store product catalog document holding products array, count, and updatedAt"
+    },
     "/store_state/{documentId}": {
       "schema": "StoreState",
-      "description": "Global persistent store configuration and media settings"
+      "description": "Global persistent store configuration and catalog state documents"
     },
     "/products/{productId}": {
       "schema": "Product",
-      "description": "Products in catalog"
+      "description": "Legacy/unused per-product collection (active catalog is stored at /store_state/products_catalog)"
     },
     "/media_assets/{assetId}": {
       "schema": "MediaAsset",
-      "description": "Persistent media upload records"
+      "description": "Persistent media upload metadata records"
+    },
+    "/media_assets/{assetId}/chunks/{chunkId}": {
+      "schema": "MediaAsset",
+      "description": "Chunked base64 media payloads (600KB chunks) deleted together with parent media_assets document"
     },
     "/orders/{orderId}": {
       "schema": "Order",
       "description": "Customer orders"
     },
+    "/admin_sessions/{sessionHash}": {
+      "schema": "AdminAuth",
+      "description": "Server-validated SHA-256 hashed admin session records"
+    },
     "/system/{systemDocId}": {
       "schema": "StoreState",
-      "description": "System health and connection diagnostics"
+      "description": "Admin authentication record, password reset tokens, and connection diagnostics"
     }
   }
 }

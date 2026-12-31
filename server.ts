@@ -44,6 +44,10 @@ import {
   invalidateFirestoreCaches,
   saveMediaToFirestore,
   getMediaFromFirestore,
+  deleteMediaFromFirestore,
+  deleteMediaFromFirebaseStorageDetailed,
+  extractMediaAssetIdentifier,
+  collectProductMediaUrls,
   classifyFirebaseError,
   verifyFirestoreConnection,
   isFirestoreQuotaActive,
@@ -1082,8 +1086,8 @@ app.delete('/api/products/:id', async (req, res) => {
       });
     }
     const currentCatalog = currentRead.products;
-    const exists = currentCatalog.some((p: any) => p.id === id);
-    if (!exists) {
+    const targetProduct = currentCatalog.find((p: any) => p.id === id);
+    if (!targetProduct) {
       return res.status(404).json({
         success: false,
         error: 'Product not found in database (it may have already been deleted).',
@@ -1092,6 +1096,7 @@ app.delete('/api/products/:id', async (req, res) => {
     }
     const nextCatalog = currentCatalog.filter((p: any) => p.id !== id);
 
+    // 1. Delete product from authoritative Firestore catalog FIRST
     const fsResult = await withTimeout(
       saveProductsToFirestoreDetailed(nextCatalog),
       12000,
@@ -1108,11 +1113,122 @@ app.delete('/api/products/:id', async (req, res) => {
 
     savePersistedProducts(nextCatalog);
     invalidateFirestoreCaches();
+
+    // 2. Best-effort cleanup of unreferenced media owned by the deleted product
+    const deletedMedia: string[] = [];
+    const skippedSharedMedia: string[] = [];
+    const mediaCleanupWarnings: string[] = [];
+
+    const candidateUrls = collectProductMediaUrls(targetProduct);
+    const internalOrStorageUrls = candidateUrls.filter((u) => {
+      if (extractMediaAssetIdentifier(u)) return true;
+      return /^https?:\/\/firebasestorage\.googleapis\.com\//i.test(u) || /^gs:\/\//i.test(u);
+    });
+
+    if (internalOrStorageUrls.length > 0) {
+      let storeStateRef: Record<string, any> = {};
+      try {
+        const stateRes = await getStoreStateFromFirestoreDetailed();
+        if (stateRes.ok && stateRes.state) {
+          storeStateRef = stateRes.state;
+        }
+      } catch (stateErr) {
+        console.warn('[Product Delete] Could not read store_state/main for shared media check; proceeding with catalog check:', stateErr);
+      }
+
+      const localStoreState = getPersistedStoreState();
+      const referenceHaystack = `${JSON.stringify(nextCatalog)} ${JSON.stringify(storeStateRef)} ${JSON.stringify(localStoreState)}`;
+      const seenMediaIds = new Set<string>();
+
+      const removeLocalUploadFiles = (fileNameOrId: string) => {
+        const safeBase = path.basename(fileNameOrId);
+        if (!safeBase || safeBase === '.' || safeBase === '..') return;
+
+        const baseStem = safeBase.replace(/(?:__w(?:480|640|1024|1280|1600))?(?:\.webp|_webp)$/i, '');
+        const namesToCheck = new Set<string>([safeBase]);
+        if (baseStem && baseStem !== safeBase && /(?:\.webp|_webp)$/i.test(safeBase)) {
+          namesToCheck.add(`${baseStem}.webp`);
+          namesToCheck.add(`${baseStem}__w640.webp`);
+          namesToCheck.add(`${baseStem}__w1024.webp`);
+        }
+
+        const roots = [
+          path.resolve(uploadsDir),
+          path.resolve(__dirname, 'public', 'uploads'),
+          path.resolve(__dirname, 'dist', 'uploads'),
+        ];
+
+        for (const rootDir of roots) {
+          const rootPrefix = rootDir + path.sep;
+          for (const candidateName of namesToCheck) {
+            const fullPath = path.resolve(rootDir, candidateName);
+            if (!fullPath.startsWith(rootPrefix)) continue;
+            try {
+              if (fs.existsSync(fullPath)) {
+                fs.unlinkSync(fullPath);
+                deletedMedia.push(`disk:${candidateName}`);
+              }
+            } catch (unlinkErr: any) {
+              mediaCleanupWarnings.push(`Could not delete local file "${candidateName}": ${unlinkErr?.message || unlinkErr}`);
+            }
+          }
+        }
+      };
+
+      for (const url of internalOrStorageUrls) {
+        const isFirebaseStorage = /^https?:\/\/firebasestorage\.googleapis\.com\//i.test(url) || /^gs:\/\//i.test(url);
+        const mediaId = isFirebaseStorage ? null : extractMediaAssetIdentifier(url);
+
+        // Protect media still referenced by another product or store setting/banner/category
+        let isShared = referenceHaystack.includes(url);
+        if (!isShared && mediaId && mediaId.length >= 8) {
+          const stem = mediaId.replace(/(?:__w(?:480|640|1024|1280|1600))?(?:\.webp|_webp)$/i, '');
+          if (stem.length >= 8 && referenceHaystack.includes(stem)) {
+            isShared = true;
+          }
+        }
+
+        if (isShared) {
+          skippedSharedMedia.push(url);
+          continue;
+        }
+
+        if (isFirebaseStorage) {
+          const storageRes = await deleteMediaFromFirebaseStorageDetailed(url);
+          if (storageRes.ok && !storageRes.skipped) {
+            deletedMedia.push(`storage:${url}`);
+          } else if (!storageRes.ok && storageRes.warning) {
+            mediaCleanupWarnings.push(storageRes.warning);
+          }
+          continue;
+        }
+
+        if (mediaId && !seenMediaIds.has(mediaId)) {
+          seenMediaIds.add(mediaId);
+          removeLocalUploadFiles(mediaId);
+          const fsMediaRes = await deleteMediaFromFirestore(mediaId, { includeResponsiveVariants: true });
+          for (const deletedId of fsMediaRes.deletedIds) {
+            deletedMedia.push(`firestore:${deletedId}`);
+          }
+          if (fsMediaRes.warnings.length > 0) {
+            mediaCleanupWarnings.push(...fsMediaRes.warnings);
+          }
+        }
+      }
+
+      if (mediaCleanupWarnings.length > 0) {
+        console.warn(`[Product Delete] Media cleanup warnings for "${id}":`, mediaCleanupWarnings);
+      }
+    }
+
     return res.json({
       success: true,
       deletedId: id,
       products: nextCatalog,
       count: nextCatalog.length,
+      deletedMedia,
+      skippedSharedMedia,
+      mediaCleanupWarnings,
       savedAt: new Date().toISOString(),
     });
   } catch (err: any) {

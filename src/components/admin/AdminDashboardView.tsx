@@ -124,7 +124,16 @@ export const AdminDashboardView: React.FC = () => {
         try {
           const res = await deleteProduct(product.id);
           if (res.ok) {
-            showToast(`Product "${product.name}" deleted permanently.`, 'info');
+            const warnings = res.data?.mediaCleanupWarnings || [];
+            if (warnings.length > 0) {
+              console.warn('[Admin Delete] Product deleted with media cleanup warnings:', warnings);
+              showToast(
+                `Product "${product.name}" deleted, but ${warnings.length} media file(s) could not be removed from storage. Check console for details.`,
+                'warning'
+              );
+            } else {
+              showToast(`Product "${product.name}" deleted permanently.`, 'info');
+            }
             closeDeleteModal();
           } else {
             setDeleteModal((prev) => ({
@@ -154,7 +163,6 @@ export const AdminDashboardView: React.FC = () => {
       error: null,
       onConfirm: () => {
         deleteCategory(category.id);
-        showToast(`Category "${category.name}" removed.`, 'info');
         closeDeleteModal();
       },
     });

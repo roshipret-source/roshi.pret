@@ -5,6 +5,7 @@ import {
   getDoc,
   getDocFromServer,
   setDoc,
+  deleteDoc,
   collection,
   getDocs,
   query,
@@ -372,20 +373,47 @@ export async function uploadMediaToFirebaseStorage(
   });
 }
 
+export interface StorageDeleteResult {
+  ok: boolean;
+  skipped?: boolean;
+  warning?: string;
+}
+
 /**
- * Deletes an uploaded object from Firebase Cloud Storage by path or download URL.
+ * Deletes an uploaded object from Firebase Cloud Storage by path or download URL,
+ * returning structured status and warnings (e.g. if Storage bucket is unavailable/404).
  */
-export async function deleteMediaFromFirebaseStorage(urlOrPath: string): Promise<boolean> {
-  if (!urlOrPath || typeof urlOrPath !== 'string') return false;
+export async function deleteMediaFromFirebaseStorageDetailed(urlOrPath: string): Promise<StorageDeleteResult> {
+  if (!urlOrPath || typeof urlOrPath !== 'string') {
+    return { ok: true, skipped: true };
+  }
   try {
     const storage = getFirebaseStorage();
     const targetRef = storageRef(storage, urlOrPath);
     await deleteObject(targetRef);
-    return true;
-  } catch (err) {
-    console.warn('Firebase Storage delete notice:', err);
-    return false;
+    return { ok: true };
+  } catch (err: any) {
+    const code = String(err?.code || '').toLowerCase();
+    const status = Number(err?.status_ ?? err?.customData?.serverResponse?.status ?? 0);
+    if (code === 'storage/object-not-found') {
+      return { ok: true, skipped: true };
+    }
+    if (code === 'storage/bucket-not-found' || status === 404 || (code === 'storage/unknown' && String(err?.message || '').includes('404'))) {
+      const warning = `Firebase Cloud Storage bucket is unavailable (HTTP 404) while deleting "${urlOrPath}".`;
+      console.warn('[Storage Delete Warning]', warning);
+      return { ok: false, warning };
+    }
+    const classified = classifyFirebaseError(err, 'delete', urlOrPath);
+    return { ok: false, warning: classified.message };
   }
+}
+
+/**
+ * Deletes an uploaded object from Firebase Cloud Storage by path or download URL.
+ */
+export async function deleteMediaFromFirebaseStorage(urlOrPath: string): Promise<boolean> {
+  const result = await deleteMediaFromFirebaseStorageDetailed(urlOrPath);
+  return result.ok;
 }
 
 /**
@@ -914,6 +942,303 @@ export async function getMediaFromFirestore(
     }
     return null;
   }
+}
+
+export interface MediaDeleteResult {
+  deletedDocs: number;
+  deletedIds: string[];
+  warnings: string[];
+}
+
+/**
+ * Extracts a Firestore/local media identifier from internal URLs like
+ * `/api/media/{id}` or `/uploads/{filename}`. Returns null for external URLs.
+ */
+export function extractMediaAssetIdentifier(url: string): string | null {
+  if (!url || typeof url !== 'string') return null;
+  const trimmed = url.trim();
+  if (!trimmed || trimmed.startsWith('data:') || trimmed.startsWith('blob:')) return null;
+
+  let pathname = trimmed;
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      pathname = parsed.pathname || '';
+    } catch {
+      return null;
+    }
+  } else {
+    pathname = trimmed.split(/[?#]/)[0];
+  }
+
+  const apiMediaMatch = pathname.match(/^\/?api\/media\/([^/]+)$/i);
+  if (apiMediaMatch?.[1]) {
+    try {
+      return decodeURIComponent(apiMediaMatch[1]).trim() || null;
+    } catch {
+      return apiMediaMatch[1].trim() || null;
+    }
+  }
+
+  const uploadsMatch = pathname.match(/^\/?uploads\/([^/]+)$/i);
+  if (uploadsMatch?.[1]) {
+    try {
+      return decodeURIComponent(uploadsMatch[1]).trim() || null;
+    } catch {
+      return uploadsMatch[1].trim() || null;
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Collects all unique non-empty media URL strings belonging to a product record.
+ */
+export function collectProductMediaUrls(product: unknown): string[] {
+  const urls = new Set<string>();
+  const add = (val: unknown) => {
+    if (typeof val !== 'string') return;
+    const clean = val.trim();
+    if (!clean || clean.startsWith('data:') || clean.startsWith('blob:')) return;
+    urls.add(clean);
+  };
+  const addList = (val: unknown) => {
+    if (Array.isArray(val)) {
+      for (const item of val) {
+        if (typeof item === 'string') {
+          add(item);
+        } else if (item && typeof item === 'object') {
+          const obj = item as Record<string, unknown>;
+          add(obj.url);
+          add(obj.src);
+          add(obj.image);
+          add(obj.thumbnail);
+        }
+      }
+    }
+  };
+
+  if (!product || typeof product !== 'object') return [];
+  const p = product as Record<string, unknown>;
+  add(p.image);
+  add(p.thumbnail);
+  add(p.video);
+  addList(p.images);
+  addList(p.videos);
+  addList(p.media);
+
+  for (const variantKey of ['colorVariants', 'variants', 'swatches']) {
+    const list = p[variantKey];
+    if (!Array.isArray(list)) continue;
+    for (const v of list) {
+      if (!v || typeof v !== 'object') continue;
+      const vo = v as Record<string, unknown>;
+      add(vo.image);
+      add(vo.thumbnail);
+      addList(vo.images);
+    }
+  }
+
+  return Array.from(urls);
+}
+
+/**
+ * Deletes a single resolved `media_assets/{docId}` parent document AND every
+ * document inside its `chunks` subcollection.
+ */
+async function deleteResolvedMediaDocAndChunks(
+  db: Firestore,
+  docId: string,
+  metadata?: StoredMediaMetadata | null
+): Promise<{ deletedDocs: number; warnings: string[] }> {
+  let deletedDocs = 0;
+  const warnings: string[] = [];
+  const chunkIdsToDelete = new Set<string>();
+
+  try {
+    const chunksSnap = await withFirestoreOpTimeout(
+      getDocs(collection(db, 'media_assets', docId, 'chunks')),
+      `Listing chunks for media ${docId}`
+    );
+    for (const chunkDoc of chunksSnap.docs) {
+      chunkIdsToDelete.add(chunkDoc.id);
+    }
+  } catch (err) {
+    const classified = classifyFirebaseError(err, 'list', `media_assets/${docId}/chunks`);
+    warnings.push(classified.message);
+  }
+
+  const declaredCount = Number(metadata?.chunkCount || 0);
+  if (Number.isFinite(declaredCount) && declaredCount > 0 && declaredCount <= 500) {
+    for (let i = 0; i < declaredCount; i++) {
+      chunkIdsToDelete.add(i.toString());
+    }
+  }
+
+  const chunkDeleteResults = await Promise.allSettled(
+    Array.from(chunkIdsToDelete).map(async (chunkId) => {
+      await withFirestoreOpTimeout(
+        deleteDoc(doc(db, 'media_assets', docId, 'chunks', chunkId)),
+        `Deleting chunk ${chunkId} of media ${docId}`
+      );
+      return chunkId;
+    })
+  );
+
+  for (const res of chunkDeleteResults) {
+    if (res.status === 'fulfilled') {
+      deletedDocs += 1;
+    } else {
+      const classified = classifyFirebaseError(res.reason, 'delete', `media_assets/${docId}/chunks`);
+      warnings.push(classified.message);
+    }
+  }
+
+  try {
+    await withFirestoreOpTimeout(
+      deleteDoc(doc(db, 'media_assets', docId)),
+      `Deleting media metadata ${docId}`
+    );
+    deletedDocs += 1;
+  } catch (err) {
+    const classified = classifyFirebaseError(err, 'delete', `media_assets/${docId}`);
+    warnings.push(classified.message);
+  }
+
+  mediaLookupMissCache.delete(docId);
+  if (metadata?.storedFileName) mediaLookupMissCache.delete(metadata.storedFileName);
+  if (metadata?.fileName) mediaLookupMissCache.delete(metadata.fileName);
+
+  return { deletedDocs, warnings };
+}
+
+/**
+ * Generates responsive variant doc IDs (`__w640_webp`, `__w1024_webp`) for an
+ * optimized WebP image asset ID.
+ */
+function getResponsiveVariantDocIds(docId: string): string[] {
+  const base = docId.replace(/(?:__w(?:480|640|1024|1280|1600))?(?:_webp|\.webp)$/i, '');
+  if (!base || base === docId) return [];
+  const candidates = [`${base}__w640_webp`, `${base}__w1024_webp`];
+  return candidates.filter((c) => c !== docId);
+}
+
+/**
+ * Permanently deletes a media asset from Firestore `media_assets/{docId}` along
+ * with all documents in its `chunks` subcollection and any generated responsive
+ * width variants (`__w640_webp`, `__w1024_webp`).
+ */
+export async function deleteMediaFromFirestore(
+  mediaIdOrFileName: string,
+  options?: { includeResponsiveVariants?: boolean }
+): Promise<MediaDeleteResult> {
+  const result: MediaDeleteResult = { deletedDocs: 0, deletedIds: [], warnings: [] };
+  if (!mediaIdOrFileName || typeof mediaIdOrFileName !== 'string') return result;
+
+  if (isFirestoreQuotaActive()) {
+    result.warnings.push(`Firebase daily quota limit active; could not delete media "${mediaIdOrFileName}" from Firestore.`);
+    return result;
+  }
+
+  try {
+    const db = getFirestoreDb();
+    let docId = mediaIdOrFileName;
+    let metadata: StoredMediaMetadata | null = null;
+
+    // Strategy 1: Direct lookup
+    const snap1 = await withFirestoreOpTimeout(getDoc(doc(db, 'media_assets', docId)), `Looking up media ${docId}`);
+    if (snap1.exists()) {
+      metadata = snap1.data() as StoredMediaMetadata;
+      docId = snap1.id;
+    }
+
+    // Strategy 2: Cleaned ID (dots/special chars -> _)
+    if (!metadata) {
+      const cleanId = mediaIdOrFileName.replace(/[^a-zA-Z0-9_-]/g, '_');
+      if (cleanId !== docId) {
+        const snap2 = await withFirestoreOpTimeout(getDoc(doc(db, 'media_assets', cleanId)), `Looking up media ${cleanId}`);
+        if (snap2.exists()) {
+          metadata = snap2.data() as StoredMediaMetadata;
+          docId = snap2.id;
+        }
+      }
+    }
+
+    // Strategy 3: Stripped extension ID
+    if (!metadata) {
+      const strippedId = mediaIdOrFileName.replace(/\.[^/.]+$/, '').replace(/[^a-zA-Z0-9_-]/g, '_');
+      if (strippedId !== docId) {
+        const snap3 = await withFirestoreOpTimeout(getDoc(doc(db, 'media_assets', strippedId)), `Looking up media ${strippedId}`);
+        if (snap3.exists()) {
+          metadata = snap3.data() as StoredMediaMetadata;
+          docId = snap3.id;
+        }
+      }
+    }
+
+    // Strategy 4: Bounded query by storedFileName
+    if (!metadata) {
+      const q = query(collection(db, 'media_assets'), where('storedFileName', '==', mediaIdOrFileName), limit(1));
+      const snapQ = await withFirestoreOpTimeout(getDocs(q), `Querying media storedFileName ${mediaIdOrFileName}`);
+      if (!snapQ.empty) {
+        metadata = snapQ.docs[0].data() as StoredMediaMetadata;
+        docId = snapQ.docs[0].id;
+      }
+    }
+
+    // Strategy 5: Bounded query by original fileName
+    if (!metadata) {
+      const q2 = query(collection(db, 'media_assets'), where('fileName', '==', mediaIdOrFileName), limit(1));
+      const snapQ2 = await withFirestoreOpTimeout(getDocs(q2), `Querying media fileName ${mediaIdOrFileName}`);
+      if (!snapQ2.empty) {
+        metadata = snapQ2.docs[0].data() as StoredMediaMetadata;
+        docId = snapQ2.docs[0].id;
+      }
+    }
+
+    const handledDocIds = new Set<string>();
+    if (metadata) {
+      handledDocIds.add(docId);
+      const primaryDel = await deleteResolvedMediaDocAndChunks(db, docId, metadata);
+      result.deletedDocs += primaryDel.deletedDocs;
+      result.warnings.push(...primaryDel.warnings);
+      result.deletedIds.push(docId);
+      mediaLookupMissCache.delete(mediaIdOrFileName);
+    }
+
+    if (options?.includeResponsiveVariants !== false) {
+      const seedId = metadata ? docId : mediaIdOrFileName.replace(/[^a-zA-Z0-9_-]/g, '_');
+      const variantIds = getResponsiveVariantDocIds(seedId);
+      for (const variantId of variantIds) {
+        if (handledDocIds.has(variantId)) continue;
+        try {
+          const vSnap = await withFirestoreOpTimeout(
+            getDoc(doc(db, 'media_assets', variantId)),
+            `Checking responsive variant ${variantId}`
+          );
+          if (vSnap.exists()) {
+            handledDocIds.add(variantId);
+            const vMeta = vSnap.data() as StoredMediaMetadata;
+            const vDel = await deleteResolvedMediaDocAndChunks(db, variantId, vMeta);
+            result.deletedDocs += vDel.deletedDocs;
+            result.warnings.push(...vDel.warnings);
+            result.deletedIds.push(variantId);
+          }
+        } catch (vErr) {
+          markFirestoreQuotaExceeded(vErr, `deleteMediaVariant(${variantId})`);
+          const classified = classifyFirebaseError(vErr, 'delete', `media_assets/${variantId}`);
+          result.warnings.push(classified.message);
+        }
+      }
+    }
+  } catch (err) {
+    markFirestoreQuotaExceeded(err, `deleteMedia(${mediaIdOrFileName})`);
+    const classified = classifyFirebaseError(err, 'delete', `media_assets/${mediaIdOrFileName}`);
+    result.warnings.push(classified.message);
+  }
+
+  return result;
 }
 
 // -------------------------------------------------------------

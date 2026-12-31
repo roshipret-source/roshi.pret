@@ -9,9 +9,21 @@ import {
   doc,
   getDoc,
   setDoc,
+  deleteDoc,
+  collection,
+  getDocs,
+  query,
+  where,
+  limit,
   setLogLevel,
   type Firestore,
 } from 'firebase/firestore';
+import {
+  getStorage,
+  ref as storageRef,
+  deleteObject,
+  type FirebaseStorage,
+} from 'firebase/storage';
 
 interface FirebaseRuntimeConfig {
   projectId: string;
@@ -47,6 +59,7 @@ const MAX_BODY_BYTES = 6 * 1024 * 1024;
 
 let fbApp: FirebaseApp | null = null;
 let fbDb: Firestore | null = null;
+let fbStorage: FirebaseStorage | null = null;
 let quotaCooldownUntil = 0;
 
 function loadFirebaseRuntimeConfig(): FirebaseRuntimeConfig {
@@ -116,6 +129,314 @@ function getDb(): Firestore {
     ? getFirestore(fbApp, config.firestoreDatabaseId)
     : getFirestore(fbApp);
   return fbDb;
+}
+
+function getFbStorage(): FirebaseStorage {
+  if (fbStorage) return fbStorage;
+  const config = loadFirebaseRuntimeConfig();
+  if (!fbApp) {
+    const existing = getApps();
+    fbApp = existing.length > 0 ? existing[0] : initializeApp(config);
+  }
+  fbStorage = config.storageBucket ? getStorage(fbApp, `gs://${config.storageBucket}`) : getStorage(fbApp);
+  return fbStorage;
+}
+
+function extractMediaAssetIdentifier(url: string): string | null {
+  if (!url || typeof url !== 'string') return null;
+  const trimmed = url.trim();
+  if (!trimmed || trimmed.startsWith('data:') || trimmed.startsWith('blob:')) return null;
+
+  let pathname = trimmed;
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      pathname = new URL(trimmed).pathname || '';
+    } catch {
+      return null;
+    }
+  } else {
+    pathname = trimmed.split(/[?#]/)[0];
+  }
+
+  const apiMediaMatch = pathname.match(/^\/?api\/media\/([^/]+)$/i);
+  if (apiMediaMatch?.[1]) {
+    try {
+      return decodeURIComponent(apiMediaMatch[1]).trim() || null;
+    } catch {
+      return apiMediaMatch[1].trim() || null;
+    }
+  }
+
+  const uploadsMatch = pathname.match(/^\/?uploads\/([^/]+)$/i);
+  if (uploadsMatch?.[1]) {
+    try {
+      return decodeURIComponent(uploadsMatch[1]).trim() || null;
+    } catch {
+      return uploadsMatch[1].trim() || null;
+    }
+  }
+
+  return null;
+}
+
+function collectProductMediaUrls(product: unknown): string[] {
+  const urls = new Set<string>();
+  const add = (val: unknown) => {
+    if (typeof val !== 'string') return;
+    const clean = val.trim();
+    if (!clean || clean.startsWith('data:') || clean.startsWith('blob:')) return;
+    urls.add(clean);
+  };
+  const addList = (val: unknown) => {
+    if (!Array.isArray(val)) return;
+    for (const item of val) {
+      if (typeof item === 'string') {
+        add(item);
+      } else if (item && typeof item === 'object') {
+        const obj = item as Record<string, unknown>;
+        add(obj.url);
+        add(obj.src);
+        add(obj.image);
+        add(obj.thumbnail);
+      }
+    }
+  };
+
+  if (!product || typeof product !== 'object') return [];
+  const p = product as Record<string, unknown>;
+  add(p.image);
+  add(p.thumbnail);
+  add(p.video);
+  addList(p.images);
+  addList(p.videos);
+  addList(p.media);
+
+  for (const variantKey of ['colorVariants', 'variants', 'swatches']) {
+    const list = p[variantKey];
+    if (!Array.isArray(list)) continue;
+    for (const v of list) {
+      if (!v || typeof v !== 'object') continue;
+      const vo = v as Record<string, unknown>;
+      add(vo.image);
+      add(vo.thumbnail);
+      addList(vo.images);
+    }
+  }
+
+  return Array.from(urls);
+}
+
+async function deleteMediaDocAndChunks(
+  db: Firestore,
+  docId: string,
+  chunkCountHint?: number
+): Promise<{ warnings: string[] }> {
+  const warnings: string[] = [];
+  const chunkIds = new Set<string>();
+
+  try {
+    const chunksSnap = await withTimeout(
+      getDocs(collection(db, 'media_assets', docId, 'chunks')),
+      `Listing chunks for ${docId}`
+    );
+    for (const c of chunksSnap.docs) chunkIds.add(c.id);
+  } catch (err: unknown) {
+    markQuotaIfExceeded(err);
+    const msg = err instanceof Error ? err.message : String(err);
+    warnings.push(`Could not list chunks for media "${docId}": ${msg}`);
+  }
+
+  if (typeof chunkCountHint === 'number' && Number.isFinite(chunkCountHint) && chunkCountHint > 0 && chunkCountHint <= 500) {
+    for (let i = 0; i < chunkCountHint; i++) chunkIds.add(i.toString());
+  }
+
+  const chunkResults = await Promise.allSettled(
+    Array.from(chunkIds).map((cid) =>
+      withTimeout(deleteDoc(doc(db, 'media_assets', docId, 'chunks', cid)), `Deleting chunk ${cid} of ${docId}`)
+    )
+  );
+  for (const cr of chunkResults) {
+    if (cr.status === 'rejected') {
+      markQuotaIfExceeded(cr.reason);
+      const msg = cr.reason instanceof Error ? cr.reason.message : String(cr.reason);
+      warnings.push(`Could not delete chunk for media "${docId}": ${msg}`);
+    }
+  }
+
+  try {
+    await withTimeout(deleteDoc(doc(db, 'media_assets', docId)), `Deleting media ${docId}`);
+  } catch (err: unknown) {
+    markQuotaIfExceeded(err);
+    const msg = err instanceof Error ? err.message : String(err);
+    warnings.push(`Could not delete media metadata "${docId}": ${msg}`);
+  }
+
+  return { warnings };
+}
+
+function getResponsiveVariantIds(docId: string): string[] {
+  const base = docId.replace(/(?:__w(?:480|640|1024|1280|1600))?(?:_webp|\.webp)$/i, '');
+  if (!base || base === docId) return [];
+  return [`${base}__w640_webp`, `${base}__w1024_webp`].filter((v) => v !== docId);
+}
+
+async function cleanupUnreferencedProductMedia(
+  targetProduct: Record<string, unknown>,
+  remainingCatalog: Record<string, unknown>[]
+): Promise<{ deletedMedia: string[]; skippedSharedMedia: string[]; mediaCleanupWarnings: string[] }> {
+  const deletedMedia: string[] = [];
+  const skippedSharedMedia: string[] = [];
+  const mediaCleanupWarnings: string[] = [];
+
+  const candidateUrls = collectProductMediaUrls(targetProduct).filter((u) => {
+    if (extractMediaAssetIdentifier(u)) return true;
+    return /^https?:\/\/firebasestorage\.googleapis\.com\//i.test(u) || /^gs:\/\//i.test(u);
+  });
+  if (candidateUrls.length === 0) {
+    return { deletedMedia, skippedSharedMedia, mediaCleanupWarnings };
+  }
+
+  const db = getDb();
+  let storeStateRef: Record<string, unknown> = {};
+  try {
+    const stateSnap = await withTimeout(getDoc(doc(db, 'store_state', 'main')), 'Reading store_state/main for media check');
+    if (stateSnap.exists()) storeStateRef = (stateSnap.data() || {}) as Record<string, unknown>;
+  } catch (err) {
+    markQuotaIfExceeded(err);
+  }
+
+  const referenceHaystack = `${JSON.stringify(remainingCatalog)} ${JSON.stringify(storeStateRef)}`;
+  const seenMediaIds = new Set<string>();
+
+  for (const url of candidateUrls) {
+    const isFirebaseStorage = /^https?:\/\/firebasestorage\.googleapis\.com\//i.test(url) || /^gs:\/\//i.test(url);
+    const mediaId = isFirebaseStorage ? null : extractMediaAssetIdentifier(url);
+
+    let isShared = referenceHaystack.includes(url);
+    if (!isShared && mediaId && mediaId.length >= 8) {
+      const stem = mediaId.replace(/(?:__w(?:480|640|1024|1280|1600))?(?:\.webp|_webp)$/i, '');
+      if (stem.length >= 8 && referenceHaystack.includes(stem)) {
+        isShared = true;
+      }
+    }
+
+    if (isShared) {
+      skippedSharedMedia.push(url);
+      continue;
+    }
+
+    if (isFirebaseStorage) {
+      try {
+        await deleteObject(storageRef(getFbStorage(), url));
+        deletedMedia.push(`storage:${url}`);
+      } catch (err: unknown) {
+        const anyErr = err as { code?: string; status_?: number; message?: string } | null;
+        const code = String(anyErr?.code || '').toLowerCase();
+        const status = Number(anyErr?.status_ ?? 0);
+        if (code === 'storage/object-not-found') {
+          continue;
+        }
+        if (code === 'storage/bucket-not-found' || status === 404 || (code === 'storage/unknown' && String(anyErr?.message || '').includes('404'))) {
+          mediaCleanupWarnings.push(`Firebase Cloud Storage bucket is unavailable (HTTP 404) while deleting "${url}".`);
+        } else {
+          mediaCleanupWarnings.push(`Firebase Storage delete failed for "${url}": ${anyErr?.message || String(err)}`);
+        }
+      }
+      continue;
+    }
+
+    if (!mediaId || seenMediaIds.has(mediaId)) continue;
+    seenMediaIds.add(mediaId);
+
+    if (Date.now() < quotaCooldownUntil) {
+      mediaCleanupWarnings.push(`Firebase daily quota limit active; could not delete media "${mediaId}" from Firestore.`);
+      continue;
+    }
+
+    try {
+      let resolvedId = mediaId;
+      let resolvedMeta: { chunkCount?: number } | null = null;
+
+      const snap1 = await withTimeout(getDoc(doc(db, 'media_assets', resolvedId)), `Looking up media ${resolvedId}`);
+      if (snap1.exists()) {
+        resolvedMeta = snap1.data() as { chunkCount?: number };
+        resolvedId = snap1.id;
+      }
+
+      if (!resolvedMeta) {
+        const cleanId = mediaId.replace(/[^a-zA-Z0-9_-]/g, '_');
+        if (cleanId !== resolvedId) {
+          const snap2 = await withTimeout(getDoc(doc(db, 'media_assets', cleanId)), `Looking up media ${cleanId}`);
+          if (snap2.exists()) {
+            resolvedMeta = snap2.data() as { chunkCount?: number };
+            resolvedId = snap2.id;
+          }
+        }
+      }
+
+      if (!resolvedMeta) {
+        const strippedId = mediaId.replace(/\.[^/.]+$/, '').replace(/[^a-zA-Z0-9_-]/g, '_');
+        if (strippedId !== resolvedId) {
+          const snap3 = await withTimeout(getDoc(doc(db, 'media_assets', strippedId)), `Looking up media ${strippedId}`);
+          if (snap3.exists()) {
+            resolvedMeta = snap3.data() as { chunkCount?: number };
+            resolvedId = snap3.id;
+          }
+        }
+      }
+
+      if (!resolvedMeta) {
+        const q1 = query(collection(db, 'media_assets'), where('storedFileName', '==', mediaId), limit(1));
+        const qSnap1 = await withTimeout(getDocs(q1), `Querying media storedFileName ${mediaId}`);
+        if (!qSnap1.empty) {
+          resolvedMeta = qSnap1.docs[0].data() as { chunkCount?: number };
+          resolvedId = qSnap1.docs[0].id;
+        }
+      }
+
+      if (!resolvedMeta) {
+        const q2 = query(collection(db, 'media_assets'), where('fileName', '==', mediaId), limit(1));
+        const qSnap2 = await withTimeout(getDocs(q2), `Querying media fileName ${mediaId}`);
+        if (!qSnap2.empty) {
+          resolvedMeta = qSnap2.docs[0].data() as { chunkCount?: number };
+          resolvedId = qSnap2.docs[0].id;
+        }
+      }
+
+      const handled = new Set<string>();
+      if (resolvedMeta) {
+        handled.add(resolvedId);
+        const delRes = await deleteMediaDocAndChunks(db, resolvedId, resolvedMeta.chunkCount);
+        mediaCleanupWarnings.push(...delRes.warnings);
+        deletedMedia.push(`firestore:${resolvedId}`);
+      }
+
+      const seedId = resolvedMeta ? resolvedId : mediaId.replace(/[^a-zA-Z0-9_-]/g, '_');
+      for (const variantId of getResponsiveVariantIds(seedId)) {
+        if (handled.has(variantId)) continue;
+        try {
+          const vSnap = await withTimeout(getDoc(doc(db, 'media_assets', variantId)), `Checking variant ${variantId}`);
+          if (vSnap.exists()) {
+            handled.add(variantId);
+            const vMeta = vSnap.data() as { chunkCount?: number };
+            const vDel = await deleteMediaDocAndChunks(db, variantId, vMeta.chunkCount);
+            mediaCleanupWarnings.push(...vDel.warnings);
+            deletedMedia.push(`firestore:${variantId}`);
+          }
+        } catch (vErr: unknown) {
+          markQuotaIfExceeded(vErr);
+          const msg = vErr instanceof Error ? vErr.message : String(vErr);
+          mediaCleanupWarnings.push(`Could not check/delete variant "${variantId}": ${msg}`);
+        }
+      }
+    } catch (err: unknown) {
+      markQuotaIfExceeded(err);
+      const msg = err instanceof Error ? err.message : String(err);
+      mediaCleanupWarnings.push(`Could not delete media "${mediaId}" from Firestore: ${msg}`);
+    }
+  }
+
+  return { deletedMedia, skippedSharedMedia, mediaCleanupWarnings };
 }
 
 function isQuotaError(err: unknown): boolean {
@@ -568,8 +889,8 @@ export default async function handler(req: ApiRequest, res: ServerResponse): Pro
       return;
     }
 
-    const exists = currentRead.products.some((p) => p.id === id);
-    if (!exists) {
+    const targetProduct = currentRead.products.find((p) => p.id === id);
+    if (!targetProduct) {
       sendJson(res, 404, {
         success: false,
         error: 'Product not found in database (it may have already been deleted).',
@@ -589,11 +910,19 @@ export default async function handler(req: ApiRequest, res: ServerResponse): Pro
       return;
     }
 
+    const cleanup = await cleanupUnreferencedProductMedia(targetProduct, nextCatalog);
+    if (cleanup.mediaCleanupWarnings.length > 0) {
+      console.warn(`[Product Delete] Media cleanup warnings for "${id}":`, cleanup.mediaCleanupWarnings);
+    }
+
     sendJson(res, 200, {
       success: true,
       deletedId: id,
       products: nextCatalog,
       count: nextCatalog.length,
+      deletedMedia: cleanup.deletedMedia,
+      skippedSharedMedia: cleanup.skippedSharedMedia,
+      mediaCleanupWarnings: cleanup.mediaCleanupWarnings,
       savedAt: new Date().toISOString(),
     });
     return;

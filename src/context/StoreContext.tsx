@@ -308,7 +308,15 @@ interface StoreContextType {
   addProduct: (product: Omit<Product, 'id' | 'createdAt'>) => Promise<SaveApiResult<Product>>;
   updateProduct: (id: string, updates: Partial<Product>) => Promise<SaveApiResult<Product>>;
   duplicateProduct: (id: string) => Promise<SaveApiResult<Product>>;
-  deleteProduct: (id: string) => Promise<SaveApiResult<void>>;
+  deleteProduct: (
+    id: string
+  ) => Promise<
+    SaveApiResult<{
+      deletedMedia?: string[];
+      skippedSharedMedia?: string[];
+      mediaCleanupWarnings?: string[];
+    } | void>
+  >;
   toggleProductArchive: (id: string) => Promise<SaveApiResult<Product>>;
   updateOrderStatus: (orderId: string, status: OrderStatus, note?: string) => void;
   submitReturnRequest: (
@@ -3747,7 +3755,15 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     return { ok: true, data: duplicated };
   };
 
-  const deleteProduct = async (id: string): Promise<SaveApiResult<void>> => {
+  const deleteProduct = async (
+    id: string
+  ): Promise<
+    SaveApiResult<{
+      deletedMedia?: string[];
+      skippedSharedMedia?: string[];
+      mediaCleanupWarnings?: string[];
+    } | void>
+  > => {
     const res = await deleteSingleProductOnServer(id);
     if (!res.ok) {
       if (res.status === 404 && Array.isArray(res.data?.products)) {
@@ -3760,7 +3776,14 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       ? (res.data!.products as Product[])
       : products.filter((p) => p.id !== id);
     commitAuthoritativeProducts(authoritativeList);
-    return { ok: true };
+    return {
+      ok: true,
+      data: {
+        deletedMedia: res.data?.deletedMedia || [],
+        skippedSharedMedia: res.data?.skippedSharedMedia || [],
+        mediaCleanupWarnings: res.data?.mediaCleanupWarnings || [],
+      },
+    };
   };
 
   const toggleProductArchive = async (id: string): Promise<SaveApiResult<Product>> => {

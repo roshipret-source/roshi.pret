@@ -1201,7 +1201,14 @@ export async function updateSingleProductOnServer(
 
 export async function deleteSingleProductOnServer(
   id: string
-): Promise<SaveApiResult<{ products?: any[] }>> {
+): Promise<
+  SaveApiResult<{
+    products?: any[];
+    deletedMedia?: string[];
+    skippedSharedMedia?: string[];
+    mediaCleanupWarnings?: string[];
+  }>
+> {
   if (!id) {
     return { ok: false, error: 'Product ID is required.' };
   }
@@ -1214,7 +1221,16 @@ export async function deleteSingleProductOnServer(
     const data = await safeJson(res);
     if (res.ok && data?.success) {
       notifyStorefrontSync('products');
-      return { ok: true, status: res.status, data: { products: data.products } };
+      return {
+        ok: true,
+        status: res.status,
+        data: {
+          products: data.products,
+          deletedMedia: Array.isArray(data.deletedMedia) ? data.deletedMedia : [],
+          skippedSharedMedia: Array.isArray(data.skippedSharedMedia) ? data.skippedSharedMedia : [],
+          mediaCleanupWarnings: Array.isArray(data.mediaCleanupWarnings) ? data.mediaCleanupWarnings : [],
+        },
+      };
     }
     return {
       ok: false,
