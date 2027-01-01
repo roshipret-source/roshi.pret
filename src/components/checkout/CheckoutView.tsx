@@ -428,7 +428,8 @@ export const CheckoutView: React.FC = () => {
                     <div className="flex-1 min-w-0">
                       <h4 className="text-xs font-medium text-[#211C1D] truncate">{item.name}</h4>
                       <p className="text-[11px] text-stone-500">
-                        Size: <strong className={item.size === 'Customized' ? 'text-[#B91C1C]' : 'text-stone-700'}>{item.size}</strong> · Qty: {item.quantity}
+                        Size: <strong className={item.size === 'Customized' ? 'text-[#B91C1C]' : 'text-stone-700'}>{item.size}</strong>
+                        {item.packagingType ? ` · Packaging: ${item.packagingType}` : ''} · Qty: {item.quantity}
                       </p>
                       {item.customizedMeasurements && (
                         <span className="inline-block text-[9px] bg-[#B91C1C]/10 text-[#B91C1C] px-1.5 py-0.5 font-semibold uppercase tracking-wider mt-0.5">

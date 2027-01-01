@@ -145,13 +145,19 @@ export const CartView: React.FC = () => {
                         </div>
 
                         {/* Variants */}
-                        <div className="flex items-center gap-3 text-xs text-stone-500 font-sans mt-1">
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-stone-500 font-sans mt-1">
                           <span>
                             Size:{' '}
                             <strong className={item.size === 'Customized' ? 'text-[#B91C1C] font-semibold' : 'text-stone-800'}>
                               {item.size}
                             </strong>
                           </span>
+                          {item.packagingType && (
+                            <>
+                              <span>·</span>
+                              <span>Packaging: <strong className="text-stone-800">{item.packagingType}</strong></span>
+                            </>
+                          )}
                           <span>·</span>
                           <span>Color: <strong className="text-stone-800">{item.color}</strong></span>
                         </div>

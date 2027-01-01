@@ -2,6 +2,12 @@ import React, { useState } from 'react';
 import { useStore } from '../../context/StoreContext';
 import { Product } from '../../types';
 import {
+  getEffectivePackagingType,
+  getEffectiveProductSizeVariants,
+  getVariantPricingAndStock,
+  isHairCareCategory,
+} from '../../utils/hairCareSizes';
+import {
   X,
   Check,
   ArrowLeftRight,
@@ -41,12 +47,22 @@ export const ProductCompareModal: React.FC = () => {
   const candidateProducts = products.filter((p) => !compareProductIds.includes(p.id));
 
   const handleAddToCart = (product: Product) => {
-    const size = selectedSizes[product.id] || product.sizes[0] || 'M';
+    const isHairCare = isHairCareCategory(product.category);
+    const hairVariants = isHairCare ? getEffectiveProductSizeVariants(product) : [];
+    const fallbackSize = isHairCare
+      ? hairVariants.length === 1
+        ? hairVariants[0].size
+        : ''
+      : product.sizes[0] || 'M';
+    const size = selectedSizes[product.id] || fallbackSize;
+    if (isHairCare && hairVariants.length > 1 && !size) {
+      showToast('Please select a size before adding to bag.', 'warning');
+      return;
+    }
     const color = selectedColors[product.id] || product.colors[0]?.name || 'Standard';
 
     setAddingToCartId(product.id);
     addToCart(product, size, color, 1);
-    showToast(`Added ${product.name} (${size} · ${color}) to bag`, 'success');
 
     setTimeout(() => {
       setAddingToCartId(null);
@@ -151,9 +167,22 @@ export const ProductCompareModal: React.FC = () => {
                 }`}
               >
                 {comparedProducts.map((product) => {
-                  const hasSale = product.salePrice && product.salePrice < product.price;
-                  const currentPrice = hasSale ? product.salePrice! : product.price;
-                  const selectedSize = selectedSizes[product.id] || product.sizes[0] || 'M';
+                  const isHairCare = isHairCareCategory(product.category);
+                  const hairVariants = isHairCare ? getEffectiveProductSizeVariants(product) : [];
+                  const displaySizes = isHairCare ? hairVariants.map((v) => v.size) : product.sizes;
+                  const packagingType = isHairCare ? getEffectivePackagingType(product) : undefined;
+                  const selectedSize =
+                    selectedSizes[product.id] ||
+                    (isHairCare
+                      ? hairVariants.length === 1
+                        ? hairVariants[0].size
+                        : ''
+                      : product.sizes[0] || 'M');
+                  const variantInfo = getVariantPricingAndStock(product, selectedSize);
+                  const hasSale = variantInfo.hasSale;
+                  const currentPrice = variantInfo.effectivePrice;
+                  const displayBasePrice = variantInfo.price;
+                  const displayStock = variantInfo.stock;
                   const selectedColor = selectedColors[product.id] || product.colors[0]?.name || 'Standard';
 
                   return (
@@ -219,13 +248,13 @@ export const ProductCompareModal: React.FC = () => {
                             </span>
                             {hasSale && (
                               <span className="font-mono text-xs text-stone-400 line-through">
-                                PKR {product.price.toLocaleString()}
+                                PKR {displayBasePrice.toLocaleString()}
                               </span>
                             )}
                           </div>
                           {hasSale && (
                             <span className="inline-block mt-1 text-[9px] font-semibold text-emerald-700 bg-emerald-50 px-1.5 py-0.2 border border-emerald-200 rounded-2xs">
-                              Save PKR {(product.price - product.salePrice!).toLocaleString()}
+                              Save PKR {(displayBasePrice - currentPrice).toLocaleString()}
                             </span>
                           )}
                         </div>
@@ -236,18 +265,18 @@ export const ProductCompareModal: React.FC = () => {
                             Availability:
                           </span>
                           <div className="flex items-center gap-1.5">
-                            {product.availability === 'in_stock' ? (
+                            {displayStock > 5 ? (
                               <>
                                 <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
                                 <span className="text-xs font-bold text-emerald-800">
-                                  In Stock ({product.stock} units ready)
+                                  In Stock ({displayStock} units ready)
                                 </span>
                               </>
-                            ) : product.availability === 'low_stock' ? (
+                            ) : displayStock > 0 ? (
                               <>
                                 <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
                                 <span className="text-xs font-bold text-amber-800">
-                                  Low Stock (Only {product.stock} left)
+                                  Low Stock (Only {displayStock} left)
                                 </span>
                               </>
                             ) : (
@@ -281,7 +310,7 @@ export const ProductCompareModal: React.FC = () => {
                             Available Sizes:
                           </span>
                           <div className="flex flex-wrap gap-1">
-                            {product.sizes.map((s) => (
+                            {displaySizes.map((s) => (
                               <button
                                 key={s}
                                 type="button"
@@ -296,6 +325,11 @@ export const ProductCompareModal: React.FC = () => {
                               </button>
                             ))}
                           </div>
+                          {packagingType && (
+                            <span className="mt-1.5 block text-[11px] text-stone-500">
+                              Packaging: <span className="font-medium text-stone-700">{packagingType}</span>
+                            </span>
+                          )}
                         </div>
 
                         {/* 6. Color Variants */}
@@ -346,7 +380,7 @@ export const ProductCompareModal: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => handleAddToCart(product)}
-                          disabled={product.availability === 'out_of_stock' || addingToCartId === product.id}
+                          disabled={!variantInfo.inStock || addingToCartId === product.id}
                           className="w-full py-2.5 bg-[#B91C1C] hover:bg-[#7F1D1D] active:scale-[0.99] text-white text-xs uppercase tracking-wider font-semibold rounded-xs transition-all flex items-center justify-center gap-2 cursor-pointer shadow-xs disabled:opacity-50"
                         >
                           <ShoppingBag className="w-3.5 h-3.5" />

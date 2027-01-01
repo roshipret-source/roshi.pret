@@ -30,6 +30,7 @@ import {
   isImageFileCandidate,
   getOptimizationSummaryForUrl,
   formatOptimizationNotice,
+  type SaveApiResult,
 } from '../../utils/mediaStorage';
 import { useStore } from '../../context/StoreContext';
 import { MAIN_CATEGORIES_CONFIG, MainCategoryConfig, SubcategoryConfigItem } from '../../data/categoryStructure';
@@ -48,7 +49,7 @@ import {
 interface AdminCategoriesViewProps {
   categories: StoreCategory[];
   onAddCategory: (category: Omit<StoreCategory, 'id'> & { id?: string }) => void;
-  onUpdateCategory: (id: string, updates: Partial<StoreCategory>) => void;
+  onUpdateCategory: (id: string, updates: Partial<StoreCategory>) => Promise<SaveApiResult<Record<string, any>>> | void;
   onDeleteCategory: (category: StoreCategory) => void;
 }
 
@@ -310,13 +311,18 @@ export const AdminCategoriesView: React.FC<AdminCategoriesViewProps> = ({
   };
 
   // Handle Coming Soon toggle for subcategory
-  const handleToggleSubcategoryComingSoon = (subItem: SubcategoryConfigItem, isComingSoon: boolean) => {
-    // Check if category exists in categories array
+  const handleToggleSubcategoryComingSoon = async (subItem: SubcategoryConfigItem, isComingSoon: boolean) => {
+    // Check if category exists in categories array (preferring matching department)
     const targetCat = categories.find(
-      (c) => c.id.toLowerCase() === subItem.id.toLowerCase() || c.name.toLowerCase() === subItem.name.toLowerCase()
+      (c) =>
+        c.department === subItem.department &&
+        (c.id.toLowerCase() === subItem.id.toLowerCase() || c.name.toLowerCase() === subItem.name.toLowerCase())
     );
     if (targetCat) {
-      onUpdateCategory(targetCat.id, { comingSoon: isComingSoon });
+      const res = await onUpdateCategory(targetCat.id, { comingSoon: isComingSoon });
+      if (res && typeof res === 'object' && 'ok' in res && !res.ok) {
+        return;
+      }
     } else {
       onAddCategory({
         id: subItem.id,

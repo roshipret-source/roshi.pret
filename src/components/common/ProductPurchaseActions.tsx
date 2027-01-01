@@ -3,6 +3,12 @@ import { Product, CustomizedMeasurements } from '../../types';
 import { useStore } from '../../context/StoreContext';
 import { ShoppingBag, Zap, Check, X, Ruler, Sparkles } from 'lucide-react';
 import { CustomizedMeasurementModal } from './CustomizedMeasurementModal';
+import {
+  getEffectivePackagingType,
+  getEffectiveProductSizeVariants,
+  getVariantPricingAndStock,
+  isHairCareCategory,
+} from '../../utils/hairCareSizes';
 
 export interface ProductPurchaseActionsProps {
   product: Product;
@@ -31,19 +37,22 @@ export const ProductPurchaseActions: React.FC<ProductPurchaseActionsProps> = ({
 }) => {
   const { addToCart, navigate, openSizeGuide, showToast } = useStore();
 
-  const isApparelProduct = product.category !== 'herbal-oil' && product.category !== 'accessories';
+  const isHairCareProduct = isHairCareCategory(product.category);
+  const isApparelProduct = !isHairCareProduct && product.category !== 'accessories';
 
   // Compute available sizes:
   // For apparel, always ensure Small, Medium, Large, Customized are available
+  // For Hair Care, show ONLY this product's actual normalized ML/G/KG sizes
   const availableSizes = React.useMemo(() => {
+    if (isHairCareProduct) {
+      return getEffectiveProductSizeVariants(product).map((v) => v.size);
+    }
     if (!isApparelProduct) {
       return product.sizes || [];
     }
     const standardBase = ['Small', 'Medium', 'Large', 'Customized'];
     const existing = product.sizes || [];
-    // If product already has standard sizes or needs canonical 4 options
     const merged = [...standardBase];
-    // Keep any special sizes that might already exist
     existing.forEach((s) => {
       const trimmed = s.trim();
       const lower = trimmed.toLowerCase();
@@ -52,10 +61,18 @@ export const ProductPurchaseActions: React.FC<ProductPurchaseActionsProps> = ({
       }
     });
     return merged;
-  }, [product.sizes, isApparelProduct]);
+  }, [product, isApparelProduct, isHairCareProduct]);
+
+  const packagingType = isHairCareProduct ? getEffectivePackagingType(product) : undefined;
 
   // Internal state when used on card level
-  const [internalSize, setInternalSize] = useState<string>(availableSizes[0] || 'Small');
+  const [internalSize, setInternalSize] = useState<string>(() => {
+    if (isHairCareProduct) {
+      return availableSizes.length === 1 ? availableSizes[0] : '';
+    }
+    return availableSizes[0] || 'Small';
+  });
+  const [sizeError, setSizeError] = useState<string | null>(null);
   const [internalColor, setInternalColor] = useState<string>(product.colors[0]?.name || 'Standard');
   const [internalQty, setInternalQty] = useState<number>(1);
   const [isOptionModalOpen, setIsOptionModalOpen] = useState(false);
@@ -69,14 +86,20 @@ export const ProductPurchaseActions: React.FC<ProductPurchaseActionsProps> = ({
   const activeColor = externalSelectedColor ?? internalColor;
   const activeQty = externalQuantity ?? internalQty;
 
+  const activeVariantInfo = getVariantPricingAndStock(
+    product,
+    activeSize || (availableSizes.length === 1 ? availableSizes[0] : '')
+  );
+
   const hasMultipleSizes = availableSizes && availableSizes.length > 1;
   const hasMultipleColors = product.colors && product.colors.length > 1;
   const hasRequiredOptions = hasMultipleSizes || hasMultipleColors;
 
-  const isOutOfStock = product.stock <= 0 || product.availability === 'out_of_stock';
+  const isOutOfStock = !activeVariantInfo.inStock;
 
   const handleSelectSize = (size: string) => {
     setInternalSize(size);
+    setSizeError(null);
     onSizeSelect?.(size);
     if (size === 'Customized' && !savedMeasurements) {
       setCustomModalOpen(true);
@@ -152,18 +175,24 @@ export const ProductPurchaseActions: React.FC<ProductPurchaseActionsProps> = ({
   };
 
   const handleModalConfirm = () => {
+    if (isHairCareProduct && hasMultipleSizes && !activeSize) {
+      setSizeError('Please select a size to continue.');
+      showToast('Please select a size option first.', 'warning');
+      return;
+    }
+    const finalSize = activeSize || (availableSizes.length === 1 ? availableSizes[0] : 'Standard');
     if (isOutOfStock) {
       showToast('This item is currently out of stock.', 'error');
       setIsOptionModalOpen(false);
       return;
     }
 
-    if (activeSize === 'Customized' && !savedMeasurements) {
+    if (finalSize === 'Customized' && !savedMeasurements) {
       setCustomModalOpen(true);
       return;
     }
 
-    addToCart(product, activeSize, activeColor, activeQty, savedMeasurements || undefined);
+    addToCart(product, finalSize, activeColor, activeQty, savedMeasurements || undefined);
     setIsOptionModalOpen(false);
 
     if (modalMode === 'buyNow') {
@@ -290,8 +319,13 @@ export const ProductPurchaseActions: React.FC<ProductPurchaseActionsProps> = ({
                     {product.name}
                   </h4>
                   <span className="font-mono text-xs font-semibold text-[#211C1D]">
-                    PKR {(product.salePrice ?? product.price).toLocaleString()}
+                    PKR {activeVariantInfo.effectivePrice.toLocaleString()}
                   </span>
+                  {isHairCareProduct && packagingType && (
+                    <span className="block text-[10px] text-stone-500">
+                      Packaging: {packagingType}
+                    </span>
+                  )}
                 </div>
               </div>
 
@@ -312,7 +346,10 @@ export const ProductPurchaseActions: React.FC<ProductPurchaseActionsProps> = ({
                 <div>
                   <div className="flex items-center justify-between mb-1.5">
                     <span className="font-semibold text-[#211C1D] uppercase tracking-wider text-[11px]">
-                      Select Size: <strong className="text-[#B91C1C]">{activeSize}</strong>
+                      Select Size:{' '}
+                      <strong className={activeSize ? 'text-[#B91C1C]' : 'text-stone-400 normal-case font-normal'}>
+                        {activeSize || (hasMultipleSizes ? 'Choose a size' : '')}
+                      </strong>
                     </span>
                     {isApparelProduct && (
                       <button
@@ -351,6 +388,9 @@ export const ProductPurchaseActions: React.FC<ProductPurchaseActionsProps> = ({
                       );
                     })}
                   </div>
+                  {sizeError && (
+                    <p className="mt-1.5 text-[11px] text-red-700 font-medium">{sizeError}</p>
+                  )}
 
                   {activeSize === 'Customized' && (
                     <div className="mt-2 p-2 bg-amber-50/80 border border-[#C9AA72]/40 text-[11px] flex items-center justify-between">

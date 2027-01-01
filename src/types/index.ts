@@ -10,6 +10,14 @@ export interface ProductVariant {
   stock: number;
 }
 
+export interface ProductSizeVariant {
+  size: string; // e.g. "150 ML", "200 ML", "250 G", "1 KG"
+  price?: number; // PKR regular price override for this size
+  salePrice?: number; // PKR optional sale price override for this size
+  stock?: number; // available units override for this size
+  sku?: string; // optional variation-specific SKU
+}
+
 export interface Product {
   id: string;
   name: string;
@@ -26,6 +34,8 @@ export interface Product {
   images: string[];
   videos?: string[]; // Up to 2 product videos (MP4, WebM, etc.)
   sizes: string[];
+  sizeVariants?: ProductSizeVariant[];
+  packagingType?: string; // Separate packaging metadata e.g. "Spray", "Bottle", "Dropper", "Pump", "Jar"
   colors: { name: string; hex: string }[];
   stock: number;
   lowStockThreshold: number;
@@ -112,6 +122,8 @@ export interface CartItem {
   color: string;
   quantity: number;
   maxStock: number;
+  sku?: string;
+  packagingType?: string;
   customizedMeasurements?: CustomizedMeasurements;
 }
 
@@ -163,6 +175,8 @@ export interface OrderItem {
   size: string;
   color: string;
   image: string;
+  sku?: string;
+  packagingType?: string;
   customizedMeasurements?: CustomizedMeasurements;
 }
 

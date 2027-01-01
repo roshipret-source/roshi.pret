@@ -3,6 +3,12 @@ import { useStore } from '../../context/StoreContext';
 import { X, Check, ShoppingBag, Zap, Heart, Ruler, ArrowRight, Play, Film, Sparkles } from 'lucide-react';
 import { CustomizedMeasurementModal } from './CustomizedMeasurementModal';
 import { CustomizedMeasurements } from '../../types';
+import {
+  getEffectivePackagingType,
+  getEffectiveProductSizeVariants,
+  getVariantPricingAndStock,
+  isHairCareCategory,
+} from '../../utils/hairCareSizes';
 
 export const QuickViewModal: React.FC = () => {
   const {
@@ -18,10 +24,14 @@ export const QuickViewModal: React.FC = () => {
 
   const product = quickViewProduct;
 
-  const isApparelProduct = product && product.category !== 'herbal-oil' && product.category !== 'accessories';
+  const isHairCareProduct = Boolean(product && isHairCareCategory(product.category));
+  const isApparelProduct = Boolean(product && !isHairCareProduct && product.category !== 'accessories');
 
   const availableSizes = useMemo(() => {
     if (!product) return [];
+    if (isHairCareProduct) {
+      return getEffectiveProductSizeVariants(product).map((v) => v.size);
+    }
     if (!isApparelProduct) {
       return product.sizes || [];
     }
@@ -36,9 +46,15 @@ export const QuickViewModal: React.FC = () => {
       }
     });
     return merged;
-  }, [product, isApparelProduct]);
+  }, [product, isApparelProduct, isHairCareProduct]);
+
+  const packagingType = useMemo(
+    () => (isHairCareProduct ? getEffectivePackagingType(product) : undefined),
+    [isHairCareProduct, product]
+  );
 
   const [selectedSize, setSelectedSize] = useState<string>('');
+  const [sizeError, setSizeError] = useState<string | null>(null);
   const [selectedColor, setSelectedColor] = useState<string>('');
   const [quantity, setQuantity] = useState(1);
   const [activeMediaIdx, setActiveMediaIdx] = useState(0);
@@ -67,35 +83,58 @@ export const QuickViewModal: React.FC = () => {
   // Synchronize defaults when modal opens
   React.useEffect(() => {
     if (product) {
-      setSelectedSize(isApparelProduct ? 'Small' : (product.sizes[0] || 'Standard'));
+      if (isHairCareProduct) {
+        const vars = getEffectiveProductSizeVariants(product);
+        setSelectedSize(vars.length === 1 ? vars[0].size : '');
+      } else {
+        setSelectedSize(isApparelProduct ? 'Small' : (product.sizes[0] || 'Standard'));
+      }
+      setSizeError(null);
       setSelectedColor(product.colors[0]?.name || 'Standard');
       setQuantity(1);
       setActiveMediaIdx(0);
       setSavedMeasurements(null);
     }
-  }, [product, isApparelProduct]);
+  }, [product, isApparelProduct, isHairCareProduct]);
 
   if (!product) return null;
 
+  const variantInfo = getVariantPricingAndStock(
+    product,
+    selectedSize || (availableSizes.length === 1 ? availableSizes[0] : '')
+  );
   const isFavorited = isInWishlist(product.id);
-  const hasSale = product.salePrice && product.salePrice < product.price;
-  const currentPrice = hasSale ? product.salePrice! : product.price;
+  const hasSale = variantInfo.hasSale;
+  const currentPrice = variantInfo.effectivePrice;
+  const activeStock = variantInfo.stock;
 
   const handleAddToCart = () => {
-    if (selectedSize === 'Customized' && !savedMeasurements) {
+    if (isHairCareProduct && availableSizes.length > 1 && !selectedSize) {
+      setSizeError('Please select a size before adding to cart.');
+      showToast('Please select a size first.', 'warning');
+      return;
+    }
+    const finalSize = selectedSize || (availableSizes.length === 1 ? availableSizes[0] : 'Standard');
+    if (finalSize === 'Customized' && !savedMeasurements) {
       setCustomModalOpen(true);
       return;
     }
-    addToCart(product, selectedSize, selectedColor, quantity, savedMeasurements || undefined);
+    addToCart(product, finalSize, selectedColor, quantity, savedMeasurements || undefined);
     setQuickViewProduct(null);
   };
 
   const handleBuyNow = () => {
-    if (selectedSize === 'Customized' && !savedMeasurements) {
+    if (isHairCareProduct && availableSizes.length > 1 && !selectedSize) {
+      setSizeError('Please select a size before proceeding.');
+      showToast('Please select a size first.', 'warning');
+      return;
+    }
+    const finalSize = selectedSize || (availableSizes.length === 1 ? availableSizes[0] : 'Standard');
+    if (finalSize === 'Customized' && !savedMeasurements) {
       setCustomModalOpen(true);
       return;
     }
-    addToCart(product, selectedSize, selectedColor, quantity, savedMeasurements || undefined);
+    addToCart(product, finalSize, selectedColor, quantity, savedMeasurements || undefined);
     setQuickViewProduct(null);
     navigate('checkout');
   };
@@ -189,10 +228,15 @@ export const QuickViewModal: React.FC = () => {
               </span>
               {hasSale && (
                 <span className="font-mono text-xs text-stone-400 line-through tabular-nums">
-                  PKR {product.price.toLocaleString()}
+                  PKR {variantInfo.price.toLocaleString()}
                 </span>
               )}
             </div>
+            {isHairCareProduct && packagingType && (
+              <p className="text-[11px] text-stone-600 mb-3">
+                Packaging: <strong className="text-[#211C1D]">{packagingType}</strong>
+              </p>
+            )}
 
             <p className="text-xs text-stone-600 line-clamp-3 mb-5 leading-relaxed font-sans">
               {product.shortDescription || product.description}
@@ -236,7 +280,10 @@ export const QuickViewModal: React.FC = () => {
             <div className="mb-5">
               <div className="flex items-center justify-between text-xs mb-2">
                 <span className="font-medium text-[#211C1D]">
-                  Size: <strong className="text-[#B91C1C]">{selectedSize}</strong>
+                  Size:{' '}
+                  <strong className={selectedSize ? 'text-[#B91C1C]' : 'text-stone-400 font-normal'}>
+                    {selectedSize || (availableSizes.length > 1 ? 'Select a size' : '')}
+                  </strong>
                 </span>
                 {isApparelProduct && (
                   <button
@@ -261,6 +308,8 @@ export const QuickViewModal: React.FC = () => {
                       type="button"
                       onClick={() => {
                         setSelectedSize(size);
+                        setSizeError(null);
+                        setQuantity(1);
                         if (isCustom && !savedMeasurements) {
                           setCustomModalOpen(true);
                         }
@@ -281,6 +330,9 @@ export const QuickViewModal: React.FC = () => {
                   );
                 })}
               </div>
+              {sizeError && (
+                <p className="mt-1.5 text-[11px] text-red-700 font-medium">{sizeError}</p>
+              )}
 
               {selectedSize === 'Customized' && (
                 <div className="mt-2 p-2 bg-amber-50/80 border border-[#C9AA72]/40 text-[11px] flex items-center justify-between">
@@ -315,7 +367,7 @@ export const QuickViewModal: React.FC = () => {
                   </span>
                   <button
                     type="button"
-                    onClick={() => setQuantity(Math.min(product.stock, quantity + 1))}
+                    onClick={() => setQuantity(Math.min(Math.max(1, activeStock), quantity + 1))}
                     className="px-3 py-2 text-sm hover:bg-stone-100 cursor-pointer"
                   >
                     +
@@ -338,7 +390,7 @@ export const QuickViewModal: React.FC = () => {
               </div>
 
               {/* MANDATORY BUTTON ORDER: Buy Now (Primary) | Add to Cart (Secondary) */}
-              {product.stock <= 0 || product.availability === 'out_of_stock' ? (
+              {!variantInfo.inStock ? (
                 <div className="py-3 px-3 bg-stone-100 border border-stone-300 text-stone-500 text-xs uppercase tracking-wider font-semibold text-center select-none rounded-xs">
                   Out of Stock — Unavailable
                 </div>

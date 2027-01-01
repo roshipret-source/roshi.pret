@@ -53,6 +53,14 @@ import {
   isFirestoreQuotaActive,
 } from './src/services/firebaseStoreService';
 import { handleAdminAuthAction, verifyAdminSessionFromRequest } from './api/admin/[action]';
+import {
+  sanitizeHairCareProductVariations,
+  isHairCareCategory,
+  getEffectiveProductSizeVariants,
+  getEffectivePackagingType,
+  getVariantPricingAndStock,
+  parseMeasurementSize,
+} from './src/utils/hairCareSizes';
 
 const PUBLIC_CUSTOMER_STATE_KEYS = new Set([
   'orders',
@@ -946,7 +954,7 @@ app.post('/api/products', async (req, res) => {
     let targetProductId: string | undefined;
 
     if (Array.isArray(products)) {
-      nextCatalog = products.map((p: any) => sanitizeProductMedia(p));
+      nextCatalog = products.map((p: any) => sanitizeHairCareProductVariations(sanitizeProductMedia(p)));
     } else if (product && typeof product === 'object') {
       const currentRead = await readProductsForMutation();
       if (!currentRead.ok) {
@@ -957,7 +965,7 @@ app.post('/api/products', async (req, res) => {
         });
       }
       const currentCatalog = currentRead.products;
-      const sanitized = sanitizeProductMedia(product);
+      const sanitized = sanitizeHairCareProductVariations(sanitizeProductMedia(product));
       if (!sanitized.id || typeof sanitized.id !== 'string' || !sanitized.id.trim()) {
         sanitized.id = `prod-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
       }
@@ -965,7 +973,10 @@ app.post('/api/products', async (req, res) => {
       const existingIdx = currentCatalog.findIndex((p: any) => p.id === sanitized.id);
       if (existingIdx >= 0) {
         nextCatalog = [...currentCatalog];
-        nextCatalog[existingIdx] = { ...currentCatalog[existingIdx], ...sanitized };
+        nextCatalog[existingIdx] = sanitizeHairCareProductVariations({
+          ...currentCatalog[existingIdx],
+          ...sanitized,
+        });
       } else {
         nextCatalog = [sanitized, ...currentCatalog];
       }
@@ -1036,7 +1047,9 @@ app.put('/api/products/:id', async (req, res) => {
       });
     }
 
-    const updated = sanitizeProductMedia({ ...currentCatalog[idx], ...updates, id });
+    const updated = sanitizeHairCareProductVariations(
+      sanitizeProductMedia({ ...currentCatalog[idx], ...updates, id })
+    );
     const nextCatalog = [...currentCatalog];
     nextCatalog[idx] = updated;
 
@@ -2035,7 +2048,42 @@ app.post('/api/orders', async (req, res) => {
         });
       }
 
-      const unitPrice = Number(catalogProduct.salePrice ?? catalogProduct.price);
+      const isHairCare = isHairCareCategory(catalogProduct.category);
+      const requestedSizeRaw = String(rawItem.size || '').trim();
+      let resolvedSize = requestedSizeRaw || 'Standard';
+      let unitPrice = Number(catalogProduct.salePrice ?? catalogProduct.price);
+      let resolvedSku = catalogProduct.sku ? String(catalogProduct.sku) : undefined;
+      let resolvedPackaging: string | undefined;
+
+      if (isHairCare) {
+        const effectiveVariants = getEffectiveProductSizeVariants(catalogProduct);
+        resolvedPackaging = getEffectivePackagingType(catalogProduct);
+        const normalizedRequested = parseMeasurementSize(requestedSizeRaw)?.size || requestedSizeRaw;
+
+        if (effectiveVariants.length > 1 && !normalizedRequested) {
+          return res.status(400).json({
+            success: false,
+            error: `Please select a size for "${catalogProduct.name}".`,
+          });
+        }
+
+        const matchedVariant = effectiveVariants.find(
+          (v) => v.size.toLowerCase() === normalizedRequested.toLowerCase()
+        );
+        if (effectiveVariants.length > 1 && !matchedVariant) {
+          return res.status(400).json({
+            success: false,
+            error: `Invalid size "${requestedSizeRaw}" selected for "${catalogProduct.name}".`,
+          });
+        }
+
+        const variantTarget = matchedVariant?.size || (effectiveVariants.length === 1 ? effectiveVariants[0].size : normalizedRequested);
+        const variantInfo = getVariantPricingAndStock(catalogProduct, variantTarget);
+        unitPrice = variantInfo.effectivePrice;
+        resolvedSize = variantInfo.size || resolvedSize;
+        if (variantInfo.sku) resolvedSku = variantInfo.sku;
+      }
+
       if (!Number.isFinite(unitPrice) || unitPrice < 0) {
         return res.status(400).json({
           success: false,
@@ -2049,9 +2097,11 @@ app.post('/api/orders', async (req, res) => {
         name: String(catalogProduct.name || rawItem.name || 'Item'),
         price: unitPrice,
         quantity,
-        size: String(rawItem.size || 'Standard').slice(0, 40),
+        size: String(resolvedSize || 'Standard').slice(0, 40),
         color: String(rawItem.color || 'Standard').slice(0, 60),
         image: String(rawItem.image || (Array.isArray(catalogProduct.images) ? catalogProduct.images[0] : '') || ''),
+        ...(resolvedSku ? { sku: resolvedSku.slice(0, 80) } : {}),
+        ...(resolvedPackaging ? { packagingType: resolvedPackaging.slice(0, 60) } : {}),
         ...(rawItem.customizedMeasurements && typeof rawItem.customizedMeasurements === 'object'
           ? { customizedMeasurements: rawItem.customizedMeasurements }
           : {}),

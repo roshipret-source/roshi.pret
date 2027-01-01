@@ -14,10 +14,18 @@ import {
   AlertTriangle,
   Loader2,
 } from 'lucide-react';
-import { Product, ProductCategory } from '../../types';
+import { Product, ProductCategory, ProductSizeVariant } from '../../types';
 import type { SaveApiResult } from '../../utils/mediaStorage';
 import { generateProductSku } from '../../utils/skuGenerator';
 import { DeviceMediaUploader } from './DeviceMediaUploader';
+import { HairCareSizeVariationsEditor } from './HairCareSizeVariationsEditor';
+import {
+  computeTotalStockFromVariants,
+  getEffectivePackagingType,
+  getEffectiveProductSizeVariants,
+  isHairCareCategory,
+  sanitizeHairCareProductVariations,
+} from '../../utils/hairCareSizes';
 import { APPROVED_WOMEN_CATEGORY_NAMES, normalizeWomenCategoryName } from '../../data/womenCategories';
 import { useStore } from '../../context/StoreContext';
 import {
@@ -36,16 +44,6 @@ interface AddProductModalProps {
 }
 
 const COMMON_SIZES = ['XS', 'S', 'M', 'L', 'XL', 'Standard', 'Free Size'];
-const HAIR_CARE_SIZES = [
-  '50ml Dropper',
-  '100ml Bottle',
-  '150ml Spray',
-  '200ml Family Value Pack',
-  '250ml Dispenser Pump',
-  '500ml Salon Size',
-  '200g Jar',
-  'Standard',
-];
 const COMMON_COLORS = [
   { name: 'Black', hex: '#111827' },
   { name: 'White', hex: '#FFFFFF' },
@@ -167,7 +165,23 @@ const AddProductModalForm: React.FC<AddProductModalFormProps> = ({
 
   // Sizes & Colors
   const [selectedSizes, setSelectedSizes] = useState<string[]>(
-    editingProduct?.sizes || ['S', 'M', 'L']
+    editingProduct && !isHairCareCategory(editingProduct.category)
+      ? editingProduct.sizes || ['S', 'M', 'L']
+      : editingProduct
+      ? getEffectiveProductSizeVariants(editingProduct).map((v) => v.size)
+      : initialCategory === 'herbal-oil'
+      ? []
+      : ['S', 'M', 'L']
+  );
+  const [sizeVariants, setSizeVariants] = useState<ProductSizeVariant[]>(() =>
+    editingProduct && isHairCareCategory(editingProduct.category)
+      ? getEffectiveProductSizeVariants(editingProduct)
+      : []
+  );
+  const [packagingType, setPackagingType] = useState<string>(() =>
+    editingProduct && isHairCareCategory(editingProduct.category)
+      ? getEffectivePackagingType(editingProduct) || ''
+      : ''
   );
   const [selectedColors, setSelectedColors] = useState<{ name: string; hex: string }[]>(
     editingProduct?.colors || [{ name: 'Burgundy / Maroon', hex: '#831843' }]
@@ -262,10 +276,18 @@ const AddProductModalForm: React.FC<AddProductModalFormProps> = ({
       setError('Please add at least one product photo.');
       return;
     }
+    const isHairCare = isHairCareCategory(category);
+    if (isHairCare && sizeVariants.length === 0) {
+      setError('Please select at least one valid size (ML, G, or KG) for this Hair Care product.');
+      return;
+    }
 
     const numericPrice = Number(price);
     const numericSale = salePrice ? Number(salePrice) : undefined;
-    const numericStock = Number(stock) || 0;
+    const baseNumericStock = Number(stock) || 0;
+    const numericStock = isHairCare
+      ? computeTotalStockFromVariants(sizeVariants, baseNumericStock)
+      : baseNumericStock;
 
     const slug = name
       .toLowerCase()
@@ -278,7 +300,7 @@ const AddProductModalForm: React.FC<AddProductModalFormProps> = ({
       editingProduct?.sku ||
       generateProductSku(name, category, subcategory);
 
-    const productPayload = {
+    const rawPayload = {
       ...(editingProduct?.id ? { id: editingProduct.id } : {}),
       name: name.trim(),
       slug,
@@ -296,7 +318,8 @@ const AddProductModalForm: React.FC<AddProductModalFormProps> = ({
       shortDescription: description.trim() || `${name} - contemporary style by ROSHI'S.`,
       images,
       videos,
-      sizes: selectedSizes.length > 0 ? selectedSizes : ['Standard'],
+      sizes: isHairCare ? sizeVariants.map((v) => v.size) : selectedSizes.length > 0 ? selectedSizes : ['Standard'],
+      ...(isHairCare ? { sizeVariants, packagingType: packagingType.trim() || undefined } : {}),
       colors: selectedColors.length > 0 ? selectedColors : [{ name: 'Default', hex: '#111827' }],
       fabric:
         editingProduct?.fabric ||
@@ -316,6 +339,7 @@ const AddProductModalForm: React.FC<AddProductModalFormProps> = ({
       newArrival: true,
       createdAt: editingProduct?.createdAt || new Date().toISOString(),
     };
+    const productPayload = isHairCare ? sanitizeHairCareProductVariations(rawPayload) : rawPayload;
 
     setIsSaving(true);
     try {
@@ -458,10 +482,14 @@ const AddProductModalForm: React.FC<AddProductModalFormProps> = ({
                       setSubcategory(nextSubName);
                     }
                     if (!editingProduct && newCat === 'herbal-oil') {
-                      setSelectedSizes(['100ml Bottle', '200ml Family Value Pack']);
+                      setSelectedSizes([]);
+                      setSizeVariants([]);
+                      setPackagingType('');
                       setSelectedColors([{ name: 'Amber Botanical Extract', hex: '#C9AA72' }]);
                     } else if (!editingProduct && category === 'herbal-oil') {
                       setSelectedSizes(['S', 'M', 'L']);
+                      setSizeVariants([]);
+                      setPackagingType('');
                       setSelectedColors([{ name: 'Burgundy / Maroon', hex: '#831843' }]);
                     }
                   }}
@@ -747,58 +775,64 @@ const AddProductModalForm: React.FC<AddProductModalFormProps> = ({
             </h3>
 
             {/* Sizes selector */}
-            <div>
-              <label className="block text-xs font-semibold text-stone-700 mb-2">
-                {category === 'herbal-oil'
-                  ? 'Select Available Pack Sizes / Variations (Click to toggle)'
-                  : 'Select Available Sizes (Click to toggle)'}
-              </label>
-              <div className="flex flex-wrap gap-2">
-                {Array.from(
-                  new Set([
-                    ...(category === 'herbal-oil' ? HAIR_CARE_SIZES : COMMON_SIZES),
-                    ...selectedSizes,
-                  ])
-                ).map((sz) => {
-                  const isSelected = selectedSizes.includes(sz);
-                  return (
-                    <button
-                      key={sz}
-                      type="button"
-                      onClick={() => toggleSize(sz)}
-                      className={`py-1.5 px-3.5 rounded-lg text-xs font-semibold border transition-all ${
-                        isSelected
-                          ? 'bg-[#B91C1C] text-white border-[#B91C1C]'
-                          : 'bg-white text-stone-700 border-stone-300 hover:border-stone-400'
-                      }`}
-                    >
-                      {sz}
-                    </button>
-                  );
-                })}
-              </div>
+            {isHairCareCategory(category) ? (
+              <HairCareSizeVariationsEditor
+                subcategory={subcategory}
+                sizeVariants={sizeVariants}
+                onSizeVariantsChange={(next) => {
+                  setSizeVariants(next);
+                  setSelectedSizes(next.map((v) => v.size));
+                }}
+                packagingType={packagingType}
+                onPackagingTypeChange={setPackagingType}
+                basePrice={price}
+                baseSalePrice={salePrice}
+                baseStock={stock}
+                baseSku={sku}
+              />
+            ) : (
+              <div>
+                <label className="block text-xs font-semibold text-stone-700 mb-2">
+                  Select Available Sizes (Click to toggle)
+                </label>
+                <div className="flex flex-wrap gap-2">
+                  {Array.from(new Set([...COMMON_SIZES, ...selectedSizes])).map((sz) => {
+                    const isSelected = selectedSizes.includes(sz);
+                    return (
+                      <button
+                        key={sz}
+                        type="button"
+                        onClick={() => toggleSize(sz)}
+                        className={`py-1.5 px-3.5 rounded-lg text-xs font-semibold border transition-all ${
+                          isSelected
+                            ? 'bg-[#B91C1C] text-white border-[#B91C1C]'
+                            : 'bg-white text-stone-700 border-stone-300 hover:border-stone-400'
+                        }`}
+                      >
+                        {sz}
+                      </button>
+                    );
+                  })}
+                </div>
 
-              <div className="flex items-center gap-2 pt-2.5 mt-2.5 border-t border-stone-200">
-                <input
-                  type="text"
-                  placeholder={
-                    category === 'herbal-oil'
-                      ? 'Custom pack size (e.g. 300ml Refill Pack)'
-                      : 'Custom size (e.g. XXL)'
-                  }
-                  value={customSizeName}
-                  onChange={(e) => setCustomSizeName(e.target.value)}
-                  className="flex-1 px-3 py-1.5 bg-white border border-stone-300 rounded-lg text-xs"
-                />
-                <button
-                  type="button"
-                  onClick={handleAddCustomSize}
-                  className="py-1.5 px-3 bg-stone-700 text-white text-xs font-semibold rounded-lg hover:bg-stone-800 shrink-0"
-                >
-                  Add Variation
-                </button>
+                <div className="flex items-center gap-2 pt-2.5 mt-2.5 border-t border-stone-200">
+                  <input
+                    type="text"
+                    placeholder="Custom size (e.g. XXL)"
+                    value={customSizeName}
+                    onChange={(e) => setCustomSizeName(e.target.value)}
+                    className="flex-1 px-3 py-1.5 bg-white border border-stone-300 rounded-lg text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddCustomSize}
+                    className="py-1.5 px-3 bg-stone-700 text-white text-xs font-semibold rounded-lg hover:bg-stone-800 shrink-0"
+                  >
+                    Add Variation
+                  </button>
+                </div>
               </div>
-            </div>
+            )}
 
             {/* Colors selector */}
             <div>

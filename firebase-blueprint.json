@@ -36,6 +36,9 @@
         "category": { "type": "string" },
         "subcategory": { "type": "string" },
         "stock": { "type": "number" },
+        "sizes": { "type": "array" },
+        "sizeVariants": { "type": "array" },
+        "packagingType": { "type": "string" },
         "updatedAt": { "type": "string" }
       },
       "required": ["id", "name", "price"]

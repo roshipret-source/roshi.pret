@@ -1007,9 +1007,20 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
       }
     }
 
+    // Hide Other Accessories products whenever main category or their subcategory is Coming Soon
+    if (p.category === 'accessories' && isCategoryComingSoon('accessories', p.subcategory)) {
+      return false;
+    }
+
     // Accessories Category Filter & Gender Sub-Category Filter (Jewelry, Watches, Bags, Belts, Wallets, Sunglasses, Ties & Cufflinks, Shawls & Stoles, Fragrance, Shoes)
     if (activeCategory === 'accessories') {
+      if (isCurrentMainComingSoon) {
+        return false;
+      }
       if (!accessoryCategoryFilter) {
+        return false;
+      }
+      if (isCategoryComingSoon('accessories', accessoryCategoryFilter)) {
         return false;
       }
       if (!matchAccessorySubcategory(p.subcategory, accessoryCategoryFilter)) {
@@ -2295,7 +2306,29 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
               );
             })()
           ) : activeCategory === 'accessories' ? (
-            accessoryCategoryFilter ? (
+            isCurrentMainComingSoon ? (
+              <CategoryComingSoonView
+                title="Other Accessories"
+                subtitle="ROSHI’S ACCESSORIES PREVIEW"
+                tagline="STAY CONNECTED · COMING SOON"
+                description="Our curated collection of luxury jewellery, watches, bags, belts, wallets, sunglasses, shawls, fragrances, and footwear is launching soon. Check back shortly for the official release."
+                coverImage={resolveMainCategoryRepresentativeImage('accessories', mainCategoryImages, storeSettings?.categoryVisuals)}
+              />
+            ) : accessoryCategoryFilter && isCategoryComingSoon('accessories', accessoryCategoryFilter) ? (
+              <CategoryComingSoonView
+                title={accessoryCategoryFilter}
+                subtitle="ROSHI’S ACCESSORIES PREVIEW"
+                tagline="STAY CONNECTED · COMING SOON"
+                description={`New ${accessoryCategoryFilter} pieces are arriving soon. Reserve your priority preview for ROSHI’S signature accessories collection.`}
+                onBackToAll={handleClearAccessoryCategory}
+                backLabel="All Accessory Categories"
+                coverImage={resolveSubcategoryRepresentativeImage(
+                  'accessories',
+                  accessoryCategoryFilter,
+                  subcategoryResolverSources
+                )}
+              />
+            ) : accessoryCategoryFilter ? (
               /* DIRECT SUBCATEGORY PRODUCT GRID FOR OTHER ACCESSORIES (Matching Hair Care → Hair Oil) */
               (() => {
                 const target = (accessoryCategoryFilter || '').toLowerCase().trim();
@@ -2505,6 +2538,7 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
                   {activeAccessoryItems.map((cat, idx) => {
                     const activeImageUrl = resolveSubcategoryRepresentativeImage('accessories', cat.id, subcategoryResolverSources);
                     const hasImage = Boolean(activeImageUrl && activeImageUrl.trim() !== '');
+                    const isSubComingSoon = isCategoryComingSoon('accessories', cat.name);
 
                     return (
                       <button
@@ -2530,11 +2564,16 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
                         <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/40 to-black/15 pointer-events-none" />
                         <div className="absolute inset-0 bg-[#B91C1C]/10 opacity-0 group-hover:opacity-100 transition-opacity duration-300 pointer-events-none" />
 
-                        {/* Top Badges: Sequence & Symbol */}
+                        {/* Top Badges: Sequence, Coming Soon & Symbol */}
                         <div className="absolute top-2.5 left-2.5 right-2.5 flex items-center justify-between pointer-events-none">
                           <span className="text-[10px] font-mono font-medium text-white/80 bg-black/60 backdrop-blur-xs px-2 py-0.5 rounded-xs border border-white/10">
                             {idx + 1 < 10 ? `0${idx + 1}` : idx + 1}
                           </span>
+                          {isSubComingSoon && (
+                            <span className="text-[9px] font-sans font-bold tracking-wider text-amber-200 bg-[#B91C1C]/90 backdrop-blur-xs px-2 py-0.5 rounded-xs border border-amber-300/40">
+                              COMING SOON
+                            </span>
+                          )}
                           <span className="text-[9px] font-mono tracking-wider text-[#E8DCC4] bg-black/60 backdrop-blur-xs px-1.5 py-0.5 rounded-xs border border-[#C9AA72]/30">
                             {cat.symbol}
                           </span>
@@ -2551,7 +2590,7 @@ export const ShopView: React.FC<ShopViewProps> = ({ forcedCategory }) => {
 
                           <div className="mt-2 pt-2 border-t border-white/15 flex items-center justify-between text-[10px] sm:text-xs text-stone-300 font-sans">
                             <span className="text-stone-300 group-hover:text-white font-medium">
-                              Explore {cat.name}
+                              {isSubComingSoon ? 'Coming Soon Preview' : `Explore ${cat.name}`}
                             </span>
                             <span className="opacity-70 group-hover:opacity-100 group-hover:translate-x-1 transition-all">
                               →

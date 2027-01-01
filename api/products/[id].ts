@@ -678,6 +678,143 @@ function hasOversizedDataUrl(product: unknown): boolean {
   return false;
 }
 
+const HAIR_CARE_PACKAGING_PATTERNS: Array<{ pattern: RegExp; label: string }> = [
+  { pattern: /\bpump\s*dispenser\b|\bdispenser\s*pump\b|\bpump\b/i, label: 'Pump Dispenser' },
+  { pattern: /\bglass\s*dropper\b|\bdropper\b/i, label: 'Dropper' },
+  { pattern: /\btreatment\s*spray\b|\bspray\s*bottle\b|\bspray\b/i, label: 'Spray' },
+  { pattern: /\bglass\s*jar\b|\bluxury\s*glass\s*jar\b|\bjar\b/i, label: 'Jar' },
+  { pattern: /\btube\b/i, label: 'Tube' },
+  { pattern: /\bbottle\b/i, label: 'Bottle' },
+];
+
+function isHairCareCat(cat: unknown): boolean {
+  const clean = String(cat || '').trim().toLowerCase();
+  return clean === 'herbal-oil' || clean === 'hair-care' || clean === 'hair care';
+}
+
+function extractPackagingLabel(text: string): string | undefined {
+  for (const entry of HAIR_CARE_PACKAGING_PATTERNS) {
+    if (entry.pattern.test(text)) return entry.label;
+  }
+  return undefined;
+}
+
+function parseSizeMeasurement(raw: unknown): { value: number; unit: 'ML' | 'G' | 'KG'; formatted: string; sortKey: number } | null {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  const match = s.match(/(\d+(?:\.\d+)?)\s*(ml|g|gm|gms|gram|grams|kg|kgs|kilogram|kilograms)\b/i);
+  if (!match) return null;
+  const value = Number(match[1]);
+  if (!Number.isFinite(value) || value <= 0) return null;
+  const u = match[2].toLowerCase();
+  let unit: 'ML' | 'G' | 'KG' = 'ML';
+  let sortKey = value;
+  if (u === 'kg' || u === 'kgs' || u.startsWith('kilogram')) {
+    unit = 'KG';
+    sortKey = 200000 + value * 1000;
+  } else if (u === 'g' || u === 'gm' || u === 'gms' || u.startsWith('gram')) {
+    unit = 'G';
+    sortKey = 100000 + value;
+  }
+  const valueStr = Number.isInteger(value) ? String(value) : String(Number(value.toFixed(2)));
+  return { value, unit, formatted: `${valueStr} ${unit}`, sortKey };
+}
+
+function sanitizeHairCareVariations(product: Record<string, unknown>): Record<string, unknown> {
+  if (!product || !isHairCareCat(product.category)) return product;
+
+  let detectedPackaging = typeof product.packagingType === 'string' ? product.packagingType.trim() : '';
+  if (detectedPackaging && !extractPackagingLabel(detectedPackaging)) {
+    detectedPackaging = detectedPackaging.slice(0, 60);
+  } else if (detectedPackaging) {
+    detectedPackaging = extractPackagingLabel(detectedPackaging) || detectedPackaging;
+  }
+
+  const basePrice = Number(product.price) || 0;
+  const baseSale =
+    product.salePrice !== undefined && product.salePrice !== null && Number(product.salePrice) > 0
+      ? Number(product.salePrice)
+      : undefined;
+  const baseStock = Math.max(0, Math.floor(Number(product.stock) || 0));
+  const baseSku = typeof product.sku === 'string' && product.sku.trim() ? product.sku.trim() : undefined;
+
+  const map = new Map<string, Record<string, unknown>>();
+  const upsertVariant = (rawSize: unknown, rawObj?: Record<string, unknown>) => {
+    const rawStr = String(rawSize || '').trim();
+    if (!rawStr) return;
+    const pkg = extractPackagingLabel(rawStr);
+    if (!detectedPackaging && pkg) detectedPackaging = pkg;
+
+    const parsed = parseSizeMeasurement(rawStr);
+    if (!parsed) {
+      if (/\bspray\b|\bbottle\b|\bdropper\b|\bpump\b|\bjar\b|\bstandard\b/i.test(rawStr)) return;
+      return;
+    }
+    const key = parsed.formatted.toLowerCase();
+    const prev = map.get(key);
+    const vPrice = rawObj && Number.isFinite(Number(rawObj.price)) && Number(rawObj.price) > 0 ? Number(rawObj.price) : (prev?.price as number) ?? basePrice;
+    const rawSale = rawObj?.salePrice;
+    const vSale =
+      rawSale !== undefined && rawSale !== null && rawSale !== '' && Number.isFinite(Number(rawSale)) && Number(rawSale) > 0 && Number(rawSale) < vPrice
+        ? Number(rawSale)
+        : prev?.salePrice !== undefined
+          ? (prev.salePrice as number)
+          : baseSale && baseSale < vPrice
+            ? baseSale
+            : undefined;
+    const vStock =
+      rawObj && rawObj.stock !== undefined && rawObj.stock !== '' && Number.isFinite(Number(rawObj.stock))
+        ? Math.max(0, Math.floor(Number(rawObj.stock)))
+        : (prev?.stock as number) ?? baseStock;
+    const vSku =
+      rawObj && typeof rawObj.sku === 'string' && rawObj.sku.trim()
+        ? rawObj.sku.trim()
+        : (prev?.sku as string | undefined) ?? baseSku;
+
+    const entry: Record<string, unknown> = { size: parsed.formatted, price: vPrice, stock: vStock };
+    if (vSale !== undefined) entry.salePrice = vSale;
+    if (vSku) entry.sku = vSku;
+    map.set(key, entry);
+  };
+
+  if (Array.isArray(product.sizeVariants)) {
+    for (const v of product.sizeVariants) {
+      if (v && typeof v === 'object') {
+        const vo = v as Record<string, unknown>;
+        upsertVariant(vo.size, vo);
+      }
+    }
+  }
+  if (Array.isArray(product.sizes)) {
+    for (const s of product.sizes) {
+      upsertVariant(s);
+    }
+  }
+
+  if (!detectedPackaging && typeof product.name === 'string') {
+    const fromName = extractPackagingLabel(product.name);
+    if (fromName) detectedPackaging = fromName;
+  }
+
+  const sizeVariants = Array.from(map.values()).sort((a, b) => {
+    const sa = parseSizeMeasurement(a.size)?.sortKey ?? 999999;
+    const sb = parseSizeMeasurement(b.size)?.sortKey ?? 999999;
+    return sa - sb;
+  });
+
+  const next: Record<string, unknown> = {
+    ...product,
+    sizes: sizeVariants.map((v) => String(v.size)),
+    sizeVariants,
+  };
+  if (detectedPackaging) {
+    next.packagingType = detectedPackaging;
+  } else {
+    delete next.packagingType;
+  }
+  return next;
+}
+
 async function readJsonBody(req: ApiRequest): Promise<Record<string, unknown>> {
   if (req.body && typeof req.body === 'object' && !Buffer.isBuffer(req.body)) {
     return req.body as Record<string, unknown>;
@@ -845,7 +982,7 @@ export default async function handler(req: ApiRequest, res: ServerResponse): Pro
       return;
     }
 
-    const updated = { ...currentRead.products[idx], ...updates, id };
+    const updated = sanitizeHairCareVariations({ ...currentRead.products[idx], ...updates, id });
     const nextCatalog = [...currentRead.products];
     nextCatalog[idx] = updated;
 

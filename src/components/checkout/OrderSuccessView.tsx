@@ -103,6 +103,31 @@ export const OrderSuccessView: React.FC = () => {
             </div>
           </div>
 
+          {order && order.items && order.items.length > 0 && (
+            <div className="mb-8 text-left border-b border-stone-200 pb-6">
+              <h3 className="font-serif text-sm font-semibold text-[#211C1D] uppercase tracking-wider mb-3">
+                Ordered Items ({order.items.length})
+              </h3>
+              <div className="space-y-2.5">
+                {order.items.map((item, idx) => (
+                  <div key={`${item.productId}-${item.size}-${idx}`} className="flex items-center justify-between gap-3 text-xs font-sans">
+                    <div className="min-w-0">
+                      <p className="font-medium text-[#211C1D] truncate">{item.name}</p>
+                      <p className="text-[11px] text-stone-500">
+                        Size: <strong className="text-stone-800">{item.size}</strong>
+                        {item.packagingType ? ` · Packaging: ${item.packagingType}` : ''}
+                        {' · '}Qty: {item.quantity}
+                      </p>
+                    </div>
+                    <span className="font-mono font-semibold text-[#211C1D] tabular-nums shrink-0">
+                      PKR {(item.price * item.quantity).toLocaleString()}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Action buttons */}
           <div className="flex flex-col sm:flex-row items-center justify-center gap-4">
             <button

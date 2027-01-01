@@ -414,7 +414,12 @@ export const INITIAL_PRODUCTS: Product[] = [
       'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4',
       'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/WeAreGoingOnBullrun.mp4',
     ],
-    sizes: ['100ml Bottle', '200ml Family Value Pack'],
+    sizes: ['100 ML', '200 ML'],
+    packagingType: 'Bottle',
+    sizeVariants: [
+      { size: '100 ML', price: 2850, salePrice: 2450, stock: 25, sku: 'RSH-OIL-2026-01-100ML' },
+      { size: '200 ML', price: 4950, salePrice: 4350, stock: 20, sku: 'RSH-OIL-2026-01-200ML' },
+    ],
     colors: [
       { name: 'Golden Amber Herbal Extract', hex: '#C9AA72' },
     ],
@@ -454,7 +459,11 @@ export const INITIAL_PRODUCTS: Product[] = [
     videos: [
       'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4',
     ],
-    sizes: ['120ml Bottle with Dropper'],
+    sizes: ['120 ML'],
+    packagingType: 'Dropper',
+    sizeVariants: [
+      { size: '120 ML', price: 3200, salePrice: 2750, stock: 30, sku: 'RSH-OIL-2026-02-120ML' },
+    ],
     colors: [
       { name: 'Pure Botanical Extract', hex: '#8B5A2B' },
     ],
@@ -494,7 +503,12 @@ export const INITIAL_PRODUCTS: Product[] = [
     videos: [
       'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerEscapes.mp4',
     ],
-    sizes: ['250ml Dispenser Pump', '500ml Salon Size'],
+    sizes: ['250 ML', '500 ML'],
+    packagingType: 'Pump Dispenser',
+    sizeVariants: [
+      { size: '250 ML', price: 2450, salePrice: 2150, stock: 30, sku: 'RSH-SHP-2026-01-250ML' },
+      { size: '500 ML', price: 4250, salePrice: 3750, stock: 20, sku: 'RSH-SHP-2026-01-500ML' },
+    ],
     colors: [
       { name: 'Crystal Clear Herbal Infusion', hex: '#EAE3D8' },
     ],
@@ -533,7 +547,11 @@ export const INITIAL_PRODUCTS: Product[] = [
     videos: [
       'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/WeAreGoingOnBullrun.mp4',
     ],
-    sizes: ['250ml Dispenser Pump'],
+    sizes: ['250 ML'],
+    packagingType: 'Pump Dispenser',
+    sizeVariants: [
+      { size: '250 ML', price: 2650, salePrice: 2350, stock: 40, sku: 'RSH-CND-2026-01-250ML' },
+    ],
     colors: [
       { name: 'Cream Crème', hex: '#F5EFE6' },
     ],
@@ -575,7 +593,11 @@ export const INITIAL_PRODUCTS: Product[] = [
       'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4',
       'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerEscapes.mp4',
     ],
-    sizes: ['50ml Glass Dropper'],
+    sizes: ['50 ML'],
+    packagingType: 'Dropper',
+    sizeVariants: [
+      { size: '50 ML', price: 2950, salePrice: 2550, stock: 35, sku: 'RSH-SRM-2026-01-50ML' },
+    ],
     colors: [
       { name: 'Luminous Golden Oil', hex: '#C9AA72' },
     ],
@@ -615,7 +637,11 @@ export const INITIAL_PRODUCTS: Product[] = [
     videos: [
       'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/WeAreGoingOnBullrun.mp4',
     ],
-    sizes: ['200g Luxury Glass Jar'],
+    sizes: ['200 G'],
+    packagingType: 'Jar',
+    sizeVariants: [
+      { size: '200 G', price: 3850, salePrice: 3350, stock: 25, sku: 'RSH-MSK-2026-01-200G' },
+    ],
     colors: [
       { name: 'Velvet Botanical Crème', hex: '#FDFBF7' },
     ],
@@ -655,7 +681,11 @@ export const INITIAL_PRODUCTS: Product[] = [
     videos: [
       'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4',
     ],
-    sizes: ['150ml Treatment Spray'],
+    sizes: ['150 ML'],
+    packagingType: 'Spray',
+    sizeVariants: [
+      { size: '150 ML', price: 3950, salePrice: 3450, stock: 20, sku: 'RSH-HPT-2026-01-150ML' },
+    ],
     colors: [
       { name: 'Pure Protein Concentrate', hex: '#E8DCC4' },
     ],

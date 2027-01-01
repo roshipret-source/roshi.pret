@@ -52,6 +52,13 @@ export const OtherAccessoriesMediaManager: React.FC = () => {
   const [draftImages, setDraftImages] = useState<string[]>([]);
   const [draftTagline, setDraftTagline] = useState<string>('');
   const [draftComingSoon, setDraftComingSoon] = useState<boolean>(false);
+  const [draftMainComingSoon, setDraftMainComingSoon] = useState<boolean>(() =>
+    Boolean(mainCategoryComingSoon['accessories'])
+  );
+  const [isSavingMain, setIsSavingMain] = useState<boolean>(false);
+  const [mainSaveError, setMainSaveError] = useState<string | null>(null);
+  const [mainHasSaved, setMainHasSaved] = useState<boolean>(false);
+  const [subSaveError, setSubSaveError] = useState<string | null>(null);
   const [urlInput, setUrlInput] = useState<string>('');
   const [coverUrlInput, setCoverUrlInput] = useState<string>('');
   const [isUploading, setIsUploading] = useState<boolean>(false);
@@ -60,6 +67,13 @@ export const OtherAccessoriesMediaManager: React.FC = () => {
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState<boolean>(false);
   const [confirmResetSub, setConfirmResetSub] = useState<boolean>(false);
   const [previewLightboxUrl, setPreviewLightboxUrl] = useState<string | null>(null);
+
+  const savedMainComingSoon = Boolean(mainCategoryComingSoon['accessories']);
+  const hasUnsavedMainComingSoon = draftMainComingSoon !== savedMainComingSoon;
+
+  useEffect(() => {
+    setDraftMainComingSoon(savedMainComingSoon);
+  }, [savedMainComingSoon]);
 
   // Hidden file inputs
   const coverFileInputRef = useRef<HTMLInputElement>(null);
@@ -87,6 +101,7 @@ export const OtherAccessoriesMediaManager: React.FC = () => {
       setCoverUrlInput('');
       setHasSaved(false);
       setHasUnsavedChanges(false);
+      setSubSaveError(null);
     }
   }, [selectedSubId, currentSub?.id, currentSub?.comingSoon]);
 
@@ -270,30 +285,63 @@ export const OtherAccessoriesMediaManager: React.FC = () => {
     showToast('Image removed from gallery. Click "Save Changes" to apply.', 'info');
   };
 
+  // Save Main Other Accessories Coming Soon status permanently
+  const handleSaveMainComingSoon = async () => {
+    setIsSavingMain(true);
+    setMainSaveError(null);
+    setMainHasSaved(false);
+    try {
+      const res = await updateMainCategoryComingSoon('accessories', draftMainComingSoon);
+      if (!res.ok) {
+        setMainSaveError(res.error || 'Could not save Coming Soon status to the database.');
+        return;
+      }
+      setMainHasSaved(true);
+    } catch (err: any) {
+      const msg = err?.message || 'Could not save Coming Soon status to the database.';
+      setMainSaveError(msg);
+      showToast(msg, 'error');
+    } finally {
+      setIsSavingMain(false);
+    }
+  };
+
   // Save changes permanently for currently selected subcategory
   const handleSaveSubcategory = async () => {
     if (!currentSub) return;
     try {
       setIsSaving(true);
+      setSubSaveError(null);
       const finalCover = draftCoverImage || (draftImages.length > 0 ? draftImages[0] : currentSub.defaultImage);
       const finalImages = draftImages.length > 0 ? draftImages : [finalCover];
 
-      updateAccessorySubcategory(currentSub.id, {
+      const res = await updateAccessorySubcategory(currentSub.id, {
         image: finalCover,
         images: finalImages,
         tagline: draftTagline.trim() || currentSub.tagline,
         comingSoon: draftComingSoon,
       });
 
+      if (!res.ok) {
+        setHasSaved(false);
+        setHasUnsavedChanges(true);
+        setSubSaveError(res.error || `Failed to save "${currentSub.name}" to the database.`);
+        return;
+      }
+
       setHasSaved(true);
       setHasUnsavedChanges(false);
       showToast(
-        `Changes for "${currentSub.name}" saved permanently to Cloud Firestore!`,
+        `Changes for "${currentSub.name}" saved permanently (${draftComingSoon ? 'Coming Soon Active' : 'Live Products Active'}).`,
         'success',
         { title: 'Permanent Cloud Save Successful' }
       );
     } catch (err: any) {
-      showToast(err.message || 'Failed to save changes.', 'error');
+      const msg = err?.message || 'Failed to save changes.';
+      setHasSaved(false);
+      setHasUnsavedChanges(true);
+      setSubSaveError(msg);
+      showToast(msg, 'error');
     } finally {
       setIsSaving(false);
     }
@@ -423,39 +471,58 @@ export const OtherAccessoriesMediaManager: React.FC = () => {
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3 bg-white p-3 rounded-xl border border-stone-200 shadow-2xs">
-            <label className="flex items-center gap-2.5 text-xs sm:text-sm font-bold text-[#211C1D] cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={Boolean(mainCategoryComingSoon['accessories'])}
-                onChange={(e) => updateMainCategoryComingSoon('accessories', e.target.checked)}
-                className="w-4 h-4 text-[#B91C1C] rounded border-stone-300 focus:ring-[#B91C1C] cursor-pointer"
-              />
-              <span>Show Coming Soon</span>
-            </label>
+          <div className="flex flex-col items-end gap-2">
+            <div className="flex flex-wrap items-center gap-3 bg-white p-3 rounded-xl border border-stone-200 shadow-2xs">
+              <label className="flex items-center gap-2.5 text-xs sm:text-sm font-bold text-[#211C1D] cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={draftMainComingSoon}
+                  onChange={(e) => {
+                    setDraftMainComingSoon(e.target.checked);
+                    setMainHasSaved(false);
+                    setMainSaveError(null);
+                  }}
+                  className="w-4 h-4 text-[#B91C1C] rounded border-stone-300 focus:ring-[#B91C1C] cursor-pointer"
+                />
+                <span>Show Coming Soon</span>
+              </label>
 
-            <button
-              type="button"
-              onClick={() => {
-                const currentVal = Boolean(mainCategoryComingSoon['accessories']);
-                updateMainCategoryComingSoon('accessories', !currentVal);
-              }}
-              className="py-1.5 px-4 bg-[#B91C1C] hover:bg-[#881337] active:scale-[0.99] text-white text-xs font-bold rounded-lg transition-all cursor-pointer shadow-xs"
-            >
-              Save Changes
-            </button>
+              <button
+                type="button"
+                onClick={handleSaveMainComingSoon}
+                disabled={isSavingMain}
+                className={`py-1.5 px-4 text-white text-xs font-bold rounded-lg transition-all cursor-pointer shadow-xs disabled:opacity-60 ${
+                  hasUnsavedMainComingSoon
+                    ? 'bg-[#B91C1C] hover:bg-[#881337] ring-2 ring-[#B91C1C]/30'
+                    : 'bg-[#211C1D] hover:bg-black'
+                }`}
+              >
+                {isSavingMain ? 'Saving...' : mainHasSaved && !hasUnsavedMainComingSoon ? 'Saved' : 'Save Changes'}
+              </button>
 
-            <span
-              className={`text-[11px] font-semibold px-2.5 py-1 rounded border ${
-                mainCategoryComingSoon['accessories']
-                  ? 'bg-amber-100 text-amber-900 border-amber-300'
-                  : 'bg-emerald-100 text-emerald-900 border-emerald-300'
-              }`}
-            >
-              {mainCategoryComingSoon['accessories']
-                ? '✓ Status: Coming Soon Active (Products Hidden)'
-                : '✓ Status: Live Products Active'}
-            </span>
+              <span
+                className={`text-[11px] font-semibold px-2.5 py-1 rounded border ${
+                  savedMainComingSoon
+                    ? 'bg-amber-100 text-amber-900 border-amber-300'
+                    : 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                }`}
+              >
+                {savedMainComingSoon
+                  ? '✓ Saved: Coming Soon Active (Products Hidden)'
+                  : '✓ Saved: Live Products Active'}
+              </span>
+            </div>
+
+            {hasUnsavedMainComingSoon && !isSavingMain && (
+              <span className="text-[11px] font-medium text-amber-700">
+                Unsaved change — click &ldquo;Save Changes&rdquo; to save permanently.
+              </span>
+            )}
+            {mainSaveError && (
+              <span className="text-[11px] font-semibold text-red-700 bg-red-50 border border-red-200 px-2.5 py-1 rounded">
+                Save failed: {mainSaveError}
+              </span>
+            )}
           </div>
         </div>
       </div>
@@ -520,13 +587,26 @@ export const OtherAccessoriesMediaManager: React.FC = () => {
                   <h4 className="font-serif text-xs font-bold leading-tight truncate">
                     {sub.name}
                   </h4>
-                  <span
-                    className={`text-[9px] font-mono block mt-0.5 truncate ${
-                      isSelected ? 'text-white/80' : 'text-stone-500'
-                    }`}
-                  >
-                    {sub.symbol}
-                  </span>
+                  <div className="flex items-center justify-between gap-1 mt-0.5">
+                    <span
+                      className={`text-[9px] font-mono truncate ${
+                        isSelected ? 'text-white/80' : 'text-stone-500'
+                      }`}
+                    >
+                      {sub.symbol}
+                    </span>
+                    {sub.comingSoon && (
+                      <span
+                        className={`text-[8px] font-sans font-bold uppercase px-1 py-0.2 rounded shrink-0 ${
+                          isSelected
+                            ? 'bg-amber-300 text-stone-950'
+                            : 'bg-amber-100 text-amber-900 border border-amber-300'
+                        }`}
+                      >
+                        Soon
+                      </span>
+                    )}
+                  </div>
                 </div>
               </button>
             );
@@ -609,40 +689,53 @@ export const OtherAccessoriesMediaManager: React.FC = () => {
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3">
-            <label className="flex items-center gap-2 text-xs sm:text-sm font-bold text-stone-800 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={Boolean(draftComingSoon)}
-                onChange={(e) => {
-                  setDraftComingSoon(e.target.checked);
-                  setHasUnsavedChanges(true);
-                }}
-                className="w-4 h-4 text-[#B91C1C] rounded border-stone-300 focus:ring-[#B91C1C] cursor-pointer"
-              />
-              <span>Show Coming Soon</span>
-            </label>
+          <div className="flex flex-col sm:items-end gap-1.5">
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="flex items-center gap-2 text-xs sm:text-sm font-bold text-stone-800 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={Boolean(draftComingSoon)}
+                  onChange={(e) => {
+                    setDraftComingSoon(e.target.checked);
+                    setHasUnsavedChanges(true);
+                    setHasSaved(false);
+                    setSubSaveError(null);
+                  }}
+                  className="w-4 h-4 text-[#B91C1C] rounded border-stone-300 focus:ring-[#B91C1C] cursor-pointer"
+                />
+                <span>Show Coming Soon</span>
+              </label>
 
-            <button
-              type="button"
-              onClick={handleSaveSubcategory}
-              disabled={isSaving}
-              className="py-1.5 px-3.5 bg-[#B91C1C] hover:bg-[#881337] active:scale-[0.99] text-white text-xs font-bold rounded-lg transition-all cursor-pointer shadow-xs"
-            >
-              Save Changes
-            </button>
+              <button
+                type="button"
+                onClick={handleSaveSubcategory}
+                disabled={isSaving}
+                className="py-1.5 px-3.5 bg-[#B91C1C] hover:bg-[#881337] active:scale-[0.99] text-white text-xs font-bold rounded-lg transition-all cursor-pointer shadow-xs disabled:opacity-60"
+              >
+                {isSaving ? 'Saving...' : 'Save Changes'}
+              </button>
 
-            <span
-              className={`text-[11px] font-semibold px-2.5 py-1 rounded border ${
-                draftComingSoon
-                  ? 'bg-amber-100 text-amber-900 border-amber-300'
-                  : 'bg-emerald-100 text-emerald-900 border-emerald-300'
-              }`}
-            >
-              {draftComingSoon
-                ? '✓ Status: Coming Soon Active (Products Hidden)'
-                : '✓ Status: Live Products Active'}
-            </span>
+              <span
+                className={`text-[11px] font-semibold px-2.5 py-1 rounded border ${
+                  draftComingSoon
+                    ? 'bg-amber-100 text-amber-900 border-amber-300'
+                    : 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                }`}
+              >
+                {draftComingSoon
+                  ? hasUnsavedChanges
+                    ? 'Pending Save: Coming Soon'
+                    : '✓ Saved: Coming Soon Active (Products Hidden)'
+                  : hasUnsavedChanges
+                  ? 'Pending Save: Live Products'
+                  : '✓ Saved: Live Products Active'}
+              </span>
+            </div>
+            {subSaveError && (
+              <span className="text-[11px] font-semibold text-red-700 bg-red-50 border border-red-200 px-2.5 py-1 rounded">
+                Save failed: {subSaveError}
+              </span>
+            )}
           </div>
         </div>
 

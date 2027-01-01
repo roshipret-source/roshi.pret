@@ -7,6 +7,13 @@ import { CustomizedMeasurements } from '../../types';
 import { ProductReviewsSection, CATEGORY_DEFAULT_REVIEWS } from './ProductReviewsSection';
 import { ProductImageZoom, ZoomMode, getHighResImageUrl } from './ProductImageZoom';
 import {
+  getEffectivePackagingType,
+  getEffectiveProductSizeVariants,
+  getVariantPricingAndStock,
+  isHairCareCategory,
+  ResolvedVariantDetails,
+} from '../../utils/hairCareSizes';
+import {
   Heart,
   ShoppingBag,
   Zap,
@@ -128,12 +135,21 @@ export const ProductDetailView: React.FC = () => {
     setActiveMediaIdx(targetIdx);
   }, [product?.id]);
 
-  const isHairCareProduct = product?.category === 'herbal-oil';
-  const isApparelProduct = product.category !== 'herbal-oil' && product.category !== 'accessories';
+  const isHairCareProduct = isHairCareCategory(product?.category);
+  const isApparelProduct = !isHairCareProduct && product.category !== 'accessories';
+
+  const hairCareVariants = useMemo(
+    () => (isHairCareProduct ? getEffectiveProductSizeVariants(product) : []),
+    [isHairCareProduct, product]
+  );
 
   // Compute available sizes:
   // For apparel, always clearly show the four options: Small, Medium, Large, Customized
+  // For Hair Care, show ONLY this product's actual normalized ML/G/KG sizes (never SPRAY)
   const availableSizes = useMemo(() => {
+    if (isHairCareProduct) {
+      return hairCareVariants.map((v) => v.size);
+    }
     if (!isApparelProduct) {
       return product.sizes || [];
     }
@@ -148,9 +164,20 @@ export const ProductDetailView: React.FC = () => {
       }
     });
     return merged;
-  }, [product.sizes, isApparelProduct]);
+  }, [product.sizes, isApparelProduct, isHairCareProduct, hairCareVariants]);
 
-  const [selectedSize, setSelectedSize] = useState(product?.sizes[0] || 'Small');
+  const packagingType = useMemo(
+    () => (isHairCareProduct ? getEffectivePackagingType(product) : undefined),
+    [isHairCareProduct, product]
+  );
+
+  const [selectedSize, setSelectedSize] = useState(() => {
+    if (isHairCareProduct) {
+      return hairCareVariants.length === 1 ? hairCareVariants[0].size : '';
+    }
+    return product?.sizes[0] || 'Small';
+  });
+  const [sizeError, setSizeError] = useState<string | null>(null);
   const [selectedColor, setSelectedColor] = useState(product?.colors?.[0]?.name || '');
   const [hoveredColor, setHoveredColor] = useState<string | null>(null);
   const [quantity, setQuantity] = useState(1);
@@ -264,15 +291,40 @@ export const ProductDetailView: React.FC = () => {
   useEffect(() => {
     if (isApparelProduct) {
       setSelectedSize('Small');
+    } else if (isHairCareProduct) {
+      const vars = getEffectiveProductSizeVariants(product);
+      setSelectedSize(vars.length === 1 ? vars[0].size : '');
     } else {
       setSelectedSize(product.sizes[0] || 'Standard');
     }
+    setSizeError(null);
     const initialColor = product?.colors && product.colors.length > 0 ? product.colors[0].name : '';
     setSelectedColor(initialColor);
     setHoveredColor(null);
     setSavedMeasurements(null);
     setQuantity(1);
-  }, [product.id, isApparelProduct]);
+  }, [product.id, isApparelProduct, isHairCareProduct]);
+
+  const activeVariantInfo = useMemo((): ResolvedVariantDetails => {
+    if (!product) {
+      return {
+        size: '',
+        price: 0,
+        salePrice: undefined,
+        effectivePrice: 0,
+        stock: 0,
+        sku: '',
+        inStock: false,
+        lowStock: false,
+        hasSale: false,
+        discountPercent: 0,
+      };
+    }
+    return getVariantPricingAndStock(
+      product,
+      selectedSize || (hairCareVariants.length === 1 ? hairCareVariants[0].size : '')
+    );
+  }, [product, selectedSize, hairCareVariants]);
 
   if (!product) {
     return (
@@ -286,9 +338,13 @@ export const ProductDetailView: React.FC = () => {
   }
 
   const isFavorited = isInWishlist(product.id);
-  const hasSale = product.salePrice && product.salePrice < product.price;
-  const currentPrice = hasSale ? product.salePrice! : product.price;
-  const discountPercent = hasSale ? Math.round(((product.price - product.salePrice!) / product.price) * 100) : 0;
+  const displayPrice = activeVariantInfo.price;
+  const hasSale = activeVariantInfo.hasSale;
+  const currentPrice = activeVariantInfo.effectivePrice;
+  const discountPercent = activeVariantInfo.discountPercent;
+  const activeStock = activeVariantInfo.stock;
+  const activeSku = activeVariantInfo.sku || product.sku;
+  const isOutOfStock = !activeVariantInfo.inStock;
 
   // Available color variants with fallback
   const availableColors = useMemo(() => {
@@ -427,28 +483,42 @@ export const ProductDetailView: React.FC = () => {
   };
 
   const handleAddToCart = () => {
-    if (product.stock <= 0 || product.availability === 'out_of_stock') {
+    if (isHairCareProduct && availableSizes.length > 1 && !selectedSize) {
+      setSizeError('Please select a size before adding to cart.');
+      showToast('Please select a size option first.', 'warning');
+      return;
+    }
+    const finalSize = selectedSize || (availableSizes.length === 1 ? availableSizes[0] : '');
+    if (isOutOfStock) {
       showToast('This item is currently out of stock.', 'error');
       return;
     }
-    if (selectedSize === 'Customized' && !savedMeasurements) {
+    if (finalSize === 'Customized' && !savedMeasurements) {
       setCustomModalOpen(true);
       return;
     }
-    addToCart(product, selectedSize, selectedColor, quantity, savedMeasurements || undefined);
+    setSizeError(null);
+    addToCart(product, finalSize, selectedColor, quantity, savedMeasurements || undefined);
     showToast('Added to cart successfully.');
   };
 
   const handleBuyNow = () => {
-    if (product.stock <= 0 || product.availability === 'out_of_stock') {
+    if (isHairCareProduct && availableSizes.length > 1 && !selectedSize) {
+      setSizeError('Please select a size before proceeding to checkout.');
+      showToast('Please select a size option first.', 'warning');
+      return;
+    }
+    const finalSize = selectedSize || (availableSizes.length === 1 ? availableSizes[0] : '');
+    if (isOutOfStock) {
       showToast('This item is currently out of stock.', 'error');
       return;
     }
-    if (selectedSize === 'Customized' && !savedMeasurements) {
+    if (finalSize === 'Customized' && !savedMeasurements) {
       setCustomModalOpen(true);
       return;
     }
-    addToCart(product, selectedSize, selectedColor, quantity, savedMeasurements || undefined);
+    setSizeError(null);
+    addToCart(product, finalSize, selectedColor, quantity, savedMeasurements || undefined);
     navigate('checkout');
   };
 
@@ -755,7 +825,7 @@ export const ProductDetailView: React.FC = () => {
                 <span>
                   {product.category} · {product.collection}
                 </span>
-                <span className="font-mono text-stone-400">SKU: {product.sku}</span>
+                <span className="font-mono text-stone-400">SKU: {activeSku}</span>
               </div>
 
               <h1 className="font-serif text-2xl sm:text-3xl lg:text-4xl text-[#211C1D] font-medium leading-tight">
@@ -799,7 +869,7 @@ export const ProductDetailView: React.FC = () => {
                 {hasSale && (
                   <>
                     <span className="font-mono text-sm text-stone-400 line-through tabular-nums">
-                      PKR {product.price.toLocaleString()}
+                      PKR {displayPrice.toLocaleString()}
                     </span>
                     <span className="text-xs font-semibold text-[#B91C1C] uppercase tracking-wider">
                       Save {discountPercent}%
@@ -807,6 +877,11 @@ export const ProductDetailView: React.FC = () => {
                   </>
                 )}
               </div>
+              {isHairCareProduct && packagingType && (
+                <p className="mt-2 text-xs text-stone-600 font-sans">
+                  Packaging: <strong className="text-[#211C1D] font-medium">{packagingType}</strong>
+                </p>
+              )}
             </div>
 
             {/* Description quote */}
@@ -953,8 +1028,10 @@ export const ProductDetailView: React.FC = () => {
             <div className="mb-6">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs mb-2">
                 <span className="font-semibold text-[#211C1D] uppercase tracking-wider">
-                  {product.category === 'herbal-oil' ? 'Select Size / Pack:' : 'Select Size:'}{' '}
-                  <strong className="text-[#B91C1C] font-mono">{selectedSize}</strong>
+                  {isHairCareProduct ? 'Select Size:' : 'Select Size:'}{' '}
+                  <strong className={selectedSize ? 'text-[#B91C1C] font-mono' : 'text-stone-400 font-sans normal-case font-medium'}>
+                    {selectedSize || (availableSizes.length > 1 ? 'Choose a size' : '')}
+                  </strong>
                 </span>
 
                 {isApparelProduct && (
@@ -1015,6 +1092,8 @@ export const ProductDetailView: React.FC = () => {
                       key={size}
                       onClick={() => {
                         setSelectedSize(size);
+                        setSizeError(null);
+                        setQuantity(1);
                         if (isCustom && !savedMeasurements) {
                           setCustomModalOpen(true);
                         }
@@ -1045,6 +1124,12 @@ export const ProductDetailView: React.FC = () => {
                 })}
               </div>
 
+              {sizeError && (
+                <p className="mt-2 text-xs text-red-700 font-medium">
+                  {sizeError}
+                </p>
+              )}
+
               {/* Customized Measurement Form Status & Trigger */}
               {selectedSize === 'Customized' && (
                 <div className="mt-3 p-3 bg-amber-50/90 border border-[#C9AA72]/50 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -1070,7 +1155,7 @@ export const ProductDetailView: React.FC = () => {
 
             {/* Stock status indicator */}
             <div className="mb-6">
-              {product.stock <= 0 || product.availability === 'out_of_stock' ? (
+              {isOutOfStock ? (
                 <div className="flex items-center justify-between">
                   <span className="text-xs text-red-600 font-semibold uppercase tracking-wider flex items-center gap-1.5">
                     <span className="w-2 h-2 rounded-full bg-red-500 animate-pulse" />
@@ -1088,9 +1173,9 @@ export const ProductDetailView: React.FC = () => {
                     <span>Notify Me</span>
                   </button>
                 </div>
-              ) : product.stock <= product.lowStockThreshold ? (
+              ) : activeVariantInfo.lowStock ? (
                 <span className="text-xs text-amber-700 font-medium">
-                  Low Stock — Only {product.stock} items remaining
+                  Low Stock — Only {activeStock} items remaining
                 </span>
               ) : (
                 <span className="text-xs text-emerald-700 font-medium flex items-center gap-1.5">
@@ -1121,8 +1206,8 @@ export const ProductDetailView: React.FC = () => {
                   <button
                     type="button"
                     aria-label="Increase quantity"
-                    disabled={product.stock <= 0 || quantity >= product.stock}
-                    onClick={() => setQuantity(Math.min(Math.max(1, product.stock), quantity + 1))}
+                    disabled={activeStock <= 0 || quantity >= activeStock}
+                    onClick={() => setQuantity(Math.min(Math.max(1, activeStock), quantity + 1))}
                     className="px-3.5 py-2.5 text-sm hover:bg-stone-100 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
                   >
                     +
@@ -1622,12 +1707,12 @@ export const ProductDetailView: React.FC = () => {
                   </span>
                   {hasSale && (
                     <span className="font-mono text-xs text-stone-400 line-through">
-                      PKR {product.price.toLocaleString()}
+                      PKR {displayPrice.toLocaleString()}
                     </span>
                   )}
                 </div>
                 <span className="text-[10px] text-stone-400 font-mono block mt-0.5">
-                  SKU: {product.sku}
+                  SKU: {activeSku}
                 </span>
               </div>
             </div>

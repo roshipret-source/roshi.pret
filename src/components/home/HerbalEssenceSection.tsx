@@ -12,11 +12,34 @@ import {
   Tag,
 } from 'lucide-react';
 import { HerbalEssenceSlide } from '../../types';
+import { getEffectiveProductSizeVariants } from '../../utils/hairCareSizes';
 
 export const HerbalEssenceSection: React.FC = () => {
   const { products, navigate, addToCart, herbalEssenceSettings } = useStore();
 
-  const oilProduct = products.find((p) => p.id === 'prod-oil-01') || products[0];
+  const oilProduct =
+    products.find((p) => p.category === 'herbal-oil' && !p.isArchived) ||
+    products.find((p) => p.id === 'prod-oil-01') ||
+    products[0];
+
+  const addOilOrOpenDetail = (targetRoute: 'checkout' | 'cart') => {
+    if (!oilProduct) {
+      navigate(targetRoute as any);
+      return;
+    }
+    const variants = getEffectiveProductSizeVariants(oilProduct);
+    if (variants.length > 1) {
+      navigate('product-detail', oilProduct.id);
+      return;
+    }
+    addToCart(
+      oilProduct,
+      variants[0]?.size || 'Standard',
+      oilProduct.colors?.[0]?.name || 'Golden Amber Herbal Extract',
+      1
+    );
+    navigate(targetRoute as any);
+  };
 
   const goToHairCareMainPage = () => {
     navigate('herbal-oil', undefined, 'herbal-oil');
@@ -27,10 +50,7 @@ export const HerbalEssenceSection: React.FC = () => {
     if (e) e.stopPropagation();
     const link = herbalEssenceSettings?.secondaryButtonLink || 'checkout';
     if (link === 'checkout' || link === 'cart') {
-      if (oilProduct) {
-        addToCart(oilProduct, '100ml Bottle', 'Golden Amber Herbal Extract', 1);
-      }
-      navigate(link as any);
+      addOilOrOpenDetail(link);
     } else if (link === 'product-detail') {
       if (oilProduct) {
         navigate('product-detail', oilProduct.id);
@@ -48,10 +68,7 @@ export const HerbalEssenceSection: React.FC = () => {
     if (!link || link === 'product-detail' || link === 'herbal-oil' || link === 'hair-care' || link === 'haircare') {
       goToHairCareMainPage();
     } else if (link === 'checkout' || link === 'cart') {
-      if (oilProduct) {
-        addToCart(oilProduct, '100ml Bottle', 'Golden Amber Herbal Extract', 1);
-      }
-      navigate(link as any);
+      addOilOrOpenDetail(link);
     } else {
       navigate(link as any);
     }

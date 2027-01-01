@@ -1,5 +1,11 @@
 import React, { createContext, useContext, useState, useEffect, useRef, useCallback, ReactNode } from 'react';
 import {
+  formatHairCareSizeLabel,
+  getEffectiveProductSizeVariants,
+  getVariantPricingAndStock,
+  isHairCareCategory,
+} from '../utils/hairCareSizes';
+import {
   Product,
   CartItem,
   CustomizedMeasurements,
@@ -356,12 +362,12 @@ interface StoreContextType {
   // Dynamic Category Management System
   categories: StoreCategory[];
   addCategory: (categoryData: Omit<StoreCategory, 'id'> & { id?: string }) => void;
-  updateCategory: (id: string, updates: Partial<StoreCategory>) => void;
+  updateCategory: (id: string, updates: Partial<StoreCategory>) => Promise<SaveApiResult<Record<string, any>>>;
   deleteCategory: (id: string) => void;
 
   // Coming Soon Management System
   mainCategoryComingSoon: Record<string, boolean>;
-  updateMainCategoryComingSoon: (categoryKey: string, isComingSoon: boolean) => void;
+  updateMainCategoryComingSoon: (categoryKey: string, isComingSoon: boolean) => Promise<SaveApiResult<Record<string, any>>>;
   isCategoryComingSoon: (category: string, subcategoryOrName?: string | null) => boolean;
 
   // Main Category & Subcategory Dedicated Image Management System
@@ -399,7 +405,7 @@ interface StoreContextType {
 
   // Other Accessories Subcategories Image Management (10 Official Subcategories)
   accessorySubcategories: AccessoryCategoryItem[];
-  updateAccessorySubcategory: (subcategoryId: string, updates: Partial<AccessoryCategoryItem>) => void;
+  updateAccessorySubcategory: (subcategoryId: string, updates: Partial<AccessoryCategoryItem>) => Promise<SaveApiResult<Record<string, any>>>;
   resetAccessorySubcategory: (subcategoryId?: string) => void;
 
   // Collections Management (Explore Our Collection)
@@ -918,10 +924,13 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
             setMenCategoryVisuals((prev) => ({ ...prev, ...cleanMenVisuals }));
           }
           if (serverState.mainCategoryComingSoon && typeof serverState.mainCategoryComingSoon === 'object') {
-            setMainCategoryComingSoon((prev) => ({ ...prev, ...serverState.mainCategoryComingSoon }));
-            try {
-              localStorage.setItem('roshis_main_coming_soon_v1', JSON.stringify({ ...mainCategoryComingSoon, ...serverState.mainCategoryComingSoon }));
-            } catch {}
+            setMainCategoryComingSoon((prev) => {
+              const merged = { ...prev, ...serverState.mainCategoryComingSoon };
+              try {
+                localStorage.setItem('roshis_main_coming_soon_v1', JSON.stringify(merged));
+              } catch {}
+              return merged;
+            });
           }
           if (serverState.mainCategoryImages && typeof serverState.mainCategoryImages === 'object') {
             setMainCategoryImages((prev) => {
@@ -1006,6 +1015,20 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
               localStorage.setItem('roshis_haircare_subcategories_v3', JSON.stringify(enriched));
             } catch {}
           }
+          const serverAccCategories = Array.isArray(serverState.categories)
+            ? serverState.categories.filter((c: any) => c && c.department === 'accessories')
+            : [];
+          const findServerAccCatComingSoon = (idOrName: string): boolean | undefined => {
+            const canon = normalizeSubcategoryKey('accessories', idOrName);
+            const matched = serverAccCategories.find(
+              (c: any) =>
+                normalizeSubcategoryKey('accessories', c.id || c.name) === canon ||
+                String(c.id || '').toLowerCase() === idOrName.toLowerCase() ||
+                String(c.name || '').toLowerCase() === idOrName.toLowerCase()
+            );
+            return matched && typeof matched.comingSoon === 'boolean' ? matched.comingSoon : undefined;
+          };
+
           if (Array.isArray(serverState.accessorySubcategories) && serverState.accessorySubcategories.length > 0) {
             const enrichedAcc = serverState.accessorySubcategories.map((item: any) => {
               const defaultItem = DEFAULT_ACCESSORY_CATEGORY_ITEMS.find((d) => d.id === item.id) ||
@@ -1015,17 +1038,34 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
               const imgs = Array.isArray(item.images) && item.images.length > 0 && !isOldImage
                 ? item.images
                 : (defaultItem?.images || [finalImage]);
+              const catFlag = findServerAccCatComingSoon(item.id || item.name || '');
+              const resolvedComingSoon =
+                typeof item.comingSoon === 'boolean'
+                  ? item.comingSoon
+                  : catFlag ?? false;
               return {
                 ...defaultItem,
                 ...item,
                 images: imgs,
                 image: finalImage,
+                comingSoon: resolvedComingSoon,
               };
             });
             setAccessorySubcategories(enrichedAcc);
             try {
               localStorage.setItem('roshis_accessory_subcategories_v1', JSON.stringify(enrichedAcc));
             } catch {}
+          } else if (serverAccCategories.length > 0) {
+            setAccessorySubcategories((prev) => {
+              const synced = prev.map((item) => {
+                const catFlag = findServerAccCatComingSoon(item.id || item.name);
+                return catFlag !== undefined ? { ...item, comingSoon: catFlag } : item;
+              });
+              try {
+                localStorage.setItem('roshis_accessory_subcategories_v1', JSON.stringify(synced));
+              } catch {}
+              return synced;
+            });
           }
           if (Array.isArray(serverState.saleBanners) && serverState.saleBanners.length > 0) {
             setSaleBanners(serverState.saleBanners);
@@ -1627,13 +1667,18 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     }
   }, [accessorySubcategories]);
 
-  const updateAccessorySubcategory = (subcategoryId: string, updates: Partial<AccessoryCategoryItem>) => {
+  const updateAccessorySubcategory = async (
+    subcategoryId: string,
+    updates: Partial<AccessoryCategoryItem>
+  ): Promise<SaveApiResult<Record<string, any>>> => {
     const canonId = normalizeSubcategoryKey('accessories', subcategoryId);
     let resolvedCoverImage: string | undefined;
+    let matchedName: string | undefined;
     const updated = accessorySubcategories.map((item) => {
       const match =
         item.id === subcategoryId ||
         item.id === canonId ||
+        normalizeSubcategoryKey('accessories', item.id || item.name) === canonId ||
         item.name.toLowerCase() === subcategoryId.toLowerCase() ||
         ((subcategoryId.toLowerCase() === 'jewellery' || subcategoryId.toLowerCase() === 'jewelry') &&
           (item.id.includes('jewel') || item.name.toLowerCase().includes('jewel'))) ||
@@ -1641,29 +1686,63 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
           (item.id.includes('fragran') || item.name.toLowerCase().includes('fragran')));
 
       if (match) {
-        const merged = { ...item, ...updates };
+        const merged: AccessoryCategoryItem = {
+          ...item,
+          ...updates,
+          ...(updates.comingSoon !== undefined ? { comingSoon: Boolean(updates.comingSoon) } : {}),
+        };
         if (!merged.image && merged.images && merged.images.length > 0) {
           merged.image = merged.images[0];
         }
         resolvedCoverImage = merged.image;
+        matchedName = merged.name;
         return merged;
       }
       return item;
     });
     const shouldSyncCover = Boolean(
-      resolvedCoverImage &&
+      updates.image !== undefined &&
+        resolvedCoverImage &&
         !isLegacyOrStaleCategoryImage(resolvedCoverImage, { department: 'accessories', subcategoryId: canonId })
     );
+    const shouldSyncComingSoon = updates.comingSoon !== undefined;
     const nextSub = shouldSyncCover ? { ...subcategoryImages, [canonId]: resolvedCoverImage! } : undefined;
-    const nextCats = shouldSyncCover
-      ? categories.map((c) =>
-          c.department === 'accessories' && normalizeSubcategoryKey('accessories', c.id || c.name) === canonId
-            ? { ...c, image: resolvedCoverImage! }
-            : c
-        )
-      : undefined;
+    let nextCats: StoreCategory[] | undefined;
+    if (shouldSyncCover || shouldSyncComingSoon) {
+      let foundCat = false;
+      const mapped = categories.map((c) => {
+        if (
+          c.department === 'accessories' &&
+          normalizeSubcategoryKey('accessories', c.id || c.name) === canonId
+        ) {
+          foundCat = true;
+          return {
+            ...c,
+            ...(shouldSyncCover ? { image: resolvedCoverImage! } : {}),
+            ...(shouldSyncComingSoon ? { comingSoon: Boolean(updates.comingSoon) } : {}),
+          };
+        }
+        return c;
+      });
+      if (!foundCat && shouldSyncComingSoon) {
+        const defAcc = DEFAULT_ACCESSORY_CATEGORY_ITEMS.find(
+          (d) => normalizeSubcategoryKey('accessories', d.id) === canonId
+        );
+        mapped.push({
+          id: defAcc?.id || canonId,
+          name: matchedName || defAcc?.name || subcategoryId,
+          department: 'accessories',
+          tagline: defAcc?.tagline || '',
+          comingSoon: Boolean(updates.comingSoon),
+          image: resolvedCoverImage || defAcc?.image || '',
+          symbol: defAcc?.symbol || '',
+          order: mapped.length + 1,
+        });
+      }
+      nextCats = mapped;
+    }
 
-    void persistStateSlice(
+    return await persistStateSlice(
       {
         accessorySubcategories: updated,
         ...(nextSub ? { subcategoryImages: nextSub } : {}),
@@ -1683,6 +1762,9 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         }
         if (nextCats) {
           setCategories(nextCats);
+          try {
+            localStorage.setItem('roshis_store_categories_v1', JSON.stringify(nextCats));
+          } catch {}
         }
       }
     );
@@ -2424,7 +2506,10 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     };
   });
 
-  const updateMainCategoryComingSoon = (categoryKey: string, isComingSoon: boolean) => {
+  const updateMainCategoryComingSoon = async (
+    categoryKey: string,
+    isComingSoon: boolean
+  ): Promise<SaveApiResult<Record<string, any>>> => {
     const next = {
       ...mainCategoryComingSoon,
       [categoryKey]: isComingSoon,
@@ -2438,7 +2523,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       'herbal-oil': 'Hair Care',
     };
     const displayName = labelMap[categoryKey] || categoryKey;
-    void persistStateSlice({ mainCategoryComingSoon: next }, 'Coming Soon setting', () => {
+    return await persistStateSlice({ mainCategoryComingSoon: next }, 'Coming Soon setting', () => {
       setMainCategoryComingSoon(next);
       try {
         localStorage.setItem('roshis_main_coming_soon_v1', JSON.stringify(next));
@@ -2758,7 +2843,10 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     });
   };
 
-  const updateCategory = (id: string, updates: Partial<StoreCategory>) => {
+  const updateCategory = async (
+    id: string,
+    updates: Partial<StoreCategory>
+  ): Promise<SaveApiResult<Record<string, any>>> => {
     let nextSub: Record<string, string> | undefined;
     let nextWomen: Record<string, WomenCategoryVisual> | undefined;
     let nextMen: Record<string, MenCategoryVisual> | undefined;
@@ -2773,9 +2861,9 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
 
       if (matches) {
         const u = { ...cat, ...updates };
+        const dept = normalizeDepartmentKey(cat.department);
+        const canonSub = normalizeSubcategoryKey(dept, cat.id || cat.name);
         if (updates.image !== undefined && updates.image.trim() !== '') {
-          const dept = normalizeDepartmentKey(cat.department);
-          const canonSub = normalizeSubcategoryKey(dept, cat.id || cat.name);
           nextSub = { ...(nextSub || subcategoryImages), [canonSub]: updates.image };
           if (dept === 'women' && DEFAULT_WOMEN_CATEGORY_VISUALS[canonSub]) {
             nextWomen = {
@@ -2800,6 +2888,13 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
             );
           }
         }
+        if (dept === 'accessories' && updates.comingSoon !== undefined) {
+          nextAcc = (nextAcc || accessorySubcategories).map((a) =>
+            normalizeSubcategoryKey('accessories', a.id || a.name) === canonSub
+              ? { ...a, comingSoon: Boolean(updates.comingSoon) }
+              : a
+          );
+        }
         return u;
       }
       return cat;
@@ -2812,8 +2907,11 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     if (nextHair) payload.hairCareSubcategories = nextHair;
     if (nextAcc) payload.accessorySubcategories = nextAcc;
 
-    void persistStateSlice(payload, 'category update', () => {
+    return await persistStateSlice(payload, 'category update', () => {
       setCategories(updated);
+      try {
+        localStorage.setItem('roshis_store_categories_v1', JSON.stringify(updated));
+      } catch {}
       if (nextSub) {
         setSubcategoryImages(nextSub);
         try {
@@ -2823,7 +2921,12 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       if (nextWomen) setWomenCategoryVisuals(nextWomen);
       if (nextMen) setMenCategoryVisuals(nextMen);
       if (nextHair) setHairCareSubcategories(nextHair);
-      if (nextAcc) setAccessorySubcategories(nextAcc);
+      if (nextAcc) {
+        setAccessorySubcategories(nextAcc);
+        try {
+          localStorage.setItem('roshis_accessory_subcategories_v1', JSON.stringify(nextAcc));
+        } catch {}
+      }
     });
   };
 
@@ -3285,18 +3388,51 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     quantity: number = 1,
     customizedMeasurements?: CustomizedMeasurements
   ) => {
-    const effectivePrice = product.salePrice ?? product.price;
+    const isHairCare = isHairCareCategory(product.category);
+    const effectiveVariants = isHairCare ? getEffectiveProductSizeVariants(product) : [];
+    const normalizedSize = isHairCare ? formatHairCareSizeLabel(size) : String(size || '').trim();
+
+    if (isHairCare && !normalizedSize) {
+      if (effectiveVariants.length > 1) {
+        showToast('Please select a size before adding this item to your bag.', 'warning');
+        return;
+      }
+      if (effectiveVariants.length === 1) {
+        size = effectiveVariants[0].size;
+      }
+    }
+
+    const finalSize = isHairCare
+      ? (normalizedSize || effectiveVariants[0]?.size || 'Standard')
+      : (size || 'Standard');
+
+    const variantInfo = getVariantPricingAndStock(product, finalSize);
+    const effectivePrice = variantInfo.effectivePrice;
+    const maxStock = variantInfo.stock;
+
+    if (maxStock <= 0) {
+      showToast(`"${product.name}" (${finalSize}) is currently out of stock.`, 'error');
+      return;
+    }
+
     // For customized orders, unique cartItemId so each customized set is stored individually
-    const cartItemId = size === 'Customized'
-      ? `${product.id}-${size}-${color}-${Date.now()}`
-      : `${product.id}-${size}-${color}`;
+    const cartItemId = finalSize === 'Customized'
+      ? `${product.id}-${finalSize}-${color}-${Date.now()}`
+      : `${product.id}-${finalSize}-${color}`;
 
     setCart((prev) => {
       const existingIndex = prev.findIndex((item) => item.id === cartItemId);
-      if (existingIndex > -1 && size !== 'Customized') {
+      if (existingIndex > -1 && finalSize !== 'Customized') {
         const updated = [...prev];
-        const newQty = Math.min(product.stock, updated[existingIndex].quantity + quantity);
-        updated[existingIndex] = { ...updated[existingIndex], quantity: newQty };
+        const newQty = Math.min(maxStock, updated[existingIndex].quantity + quantity);
+        updated[existingIndex] = {
+          ...updated[existingIndex],
+          price: effectivePrice,
+          maxStock,
+          quantity: newQty,
+          ...(variantInfo.sku ? { sku: variantInfo.sku } : {}),
+          ...(variantInfo.packagingType ? { packagingType: variantInfo.packagingType } : {}),
+        };
         return updated;
       } else {
         const newItem: CartItem = {
@@ -3305,17 +3441,19 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
           name: product.name,
           price: effectivePrice,
           image: product.images[0] || '',
-          size,
+          size: finalSize,
           color,
-          quantity: Math.min(product.stock, quantity),
-          maxStock: product.stock,
+          quantity: Math.min(maxStock, Math.max(1, quantity)),
+          maxStock,
+          ...(variantInfo.sku ? { sku: variantInfo.sku } : {}),
+          ...(variantInfo.packagingType ? { packagingType: variantInfo.packagingType } : {}),
           customizedMeasurements,
         };
         return [...prev, newItem];
       }
     });
 
-    showToast(`Added "${product.name}" (${size}) to your shopping bag.`);
+    showToast(`Added "${product.name}" (${finalSize}) to your shopping bag.`);
   };
 
   const updateCartQuantity = (itemId: string, quantity: number) => {
@@ -3419,6 +3557,8 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         size: item.size,
         color: item.color,
         image: item.image,
+        ...(item.sku ? { sku: item.sku } : {}),
+        ...(item.packagingType ? { packagingType: item.packagingType } : {}),
         ...(item.customizedMeasurements ? { customizedMeasurements: item.customizedMeasurements } : {}),
       })),
       couponCode: appliedCoupon?.code || null,

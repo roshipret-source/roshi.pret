@@ -206,6 +206,8 @@ export const AdminOrdersView: React.FC<AdminOrdersViewProps> = ({
                             </p>
                             <p className="text-[11px] text-stone-500">
                               Qty: {it.quantity} {it.size ? `· Size: ${it.size}` : ''}
+                              {it.packagingType ? ` · Packaging: ${it.packagingType}` : ''}
+                              {it.sku ? ` · SKU: ${it.sku}` : ''}
                             </p>
                             {it.customizedMeasurements && (
                               <details className="mt-1 text-[10px] bg-amber-50 p-1.5 border border-amber-200 rounded">

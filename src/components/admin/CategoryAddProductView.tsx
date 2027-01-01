@@ -23,11 +23,19 @@ import {
   AlertTriangle,
   Loader2,
 } from 'lucide-react';
-import { Product, ProductCategory } from '../../types';
+import { Product, ProductCategory, ProductSizeVariant } from '../../types';
 import type { SaveApiResult } from '../../utils/mediaStorage';
 import { DeleteConfirmModal } from './DeleteConfirmModal';
 import { generateProductSku } from '../../utils/skuGenerator';
 import { DeviceMediaUploader } from './DeviceMediaUploader';
+import { HairCareSizeVariationsEditor } from './HairCareSizeVariationsEditor';
+import {
+  computeTotalStockFromVariants,
+  getEffectivePackagingType,
+  getEffectiveProductSizeVariants,
+  isHairCareCategory,
+  sanitizeHairCareProductVariations,
+} from '../../utils/hairCareSizes';
 import { APPROVED_WOMEN_CATEGORIES, isProductInWomenCategory } from '../../data/womenCategories';
 import { useStore } from '../../context/StoreContext';
 import {
@@ -349,16 +357,6 @@ export const APPROVED_SUBCATEGORIES: Record<ProductCategory, SubcategoryConfig[]
 };
 
 const COMMON_SIZES = ['XS', 'S', 'M', 'L', 'XL', 'Standard', 'Free Size'];
-const HAIR_CARE_SIZES = [
-  '50ml Dropper',
-  '100ml Bottle',
-  '150ml Spray',
-  '200ml Family Value Pack',
-  '250ml Dispenser Pump',
-  '500ml Salon Size',
-  '200g Jar',
-  'Standard',
-];
 const COMMON_COLORS = [
   { name: 'Black', hex: '#111827' },
   { name: 'White', hex: '#FFFFFF' },
@@ -499,7 +497,21 @@ export const CategoryAddProductView: React.FC<CategoryAddProductViewProps> = ({
   const [newVideoUrl, setNewVideoUrl] = useState('');
 
   const [formSizes, setFormSizes] = useState<string[]>(
-    initialEditingProduct?.sizes || ['S', 'M', 'L']
+    initialEditingProduct && !isHairCareCategory(initialEditingProduct.category)
+      ? initialEditingProduct.sizes || ['S', 'M', 'L']
+      : initialEditingProduct
+      ? getEffectiveProductSizeVariants(initialEditingProduct).map((v) => v.size)
+      : ['S', 'M', 'L']
+  );
+  const [formSizeVariants, setFormSizeVariants] = useState<ProductSizeVariant[]>(() =>
+    initialEditingProduct && isHairCareCategory(initialEditingProduct.category)
+      ? getEffectiveProductSizeVariants(initialEditingProduct)
+      : []
+  );
+  const [formPackagingType, setFormPackagingType] = useState<string>(() =>
+    initialEditingProduct && isHairCareCategory(initialEditingProduct.category)
+      ? getEffectivePackagingType(initialEditingProduct) || ''
+      : ''
   );
   const [formColors, setFormColors] = useState<{ name: string; hex: string }[]>(
     initialEditingProduct?.colors || [{ name: 'Burgundy / Maroon', hex: '#831843' }]
@@ -679,7 +691,9 @@ export const CategoryAddProductView: React.FC<CategoryAddProductViewProps> = ({
           : MAIN_CATEGORY_REPRESENTATIVE_IMAGES.women),
     ]);
     setFormVideos([]);
-    setFormSizes(selectedDeptId === 'herbal-oil' ? ['100ml', '200ml'] : ['S', 'M', 'L']);
+    setFormSizes(selectedDeptId === 'herbal-oil' ? [] : ['S', 'M', 'L']);
+    setFormSizeVariants([]);
+    setFormPackagingType('');
     setFormColors(
       selectedDeptId === 'herbal-oil'
         ? [{ name: 'Amber Glass', hex: '#78350F' }]
@@ -705,7 +719,16 @@ export const CategoryAddProductView: React.FC<CategoryAddProductViewProps> = ({
     setFormLowStockThreshold(p.lowStockThreshold ?? 3);
     setFormImages(p.images && p.images.length > 0 ? p.images : []);
     setFormVideos(p.videos || []);
-    setFormSizes(p.sizes && p.sizes.length > 0 ? p.sizes : ['Standard']);
+    if (isHairCareCategory(p.category)) {
+      const normalizedVars = getEffectiveProductSizeVariants(p);
+      setFormSizeVariants(normalizedVars);
+      setFormSizes(normalizedVars.map((v) => v.size));
+      setFormPackagingType(getEffectivePackagingType(p) || '');
+    } else {
+      setFormSizeVariants([]);
+      setFormPackagingType('');
+      setFormSizes(p.sizes && p.sizes.length > 0 ? p.sizes : ['Standard']);
+    }
     setFormColors(p.colors && p.colors.length > 0 ? p.colors : [{ name: 'Default', hex: '#111827' }]);
     setFormError(null);
     setIsFormOpen(true);
@@ -751,9 +774,18 @@ export const CategoryAddProductView: React.FC<CategoryAddProductViewProps> = ({
       return;
     }
 
+    const isHairCare = isHairCareCategory(selectedDeptId);
+    if (isHairCare && formSizeVariants.length === 0) {
+      setFormError('Please select at least one valid size (ML, G, or KG) for this Hair Care product.');
+      return;
+    }
+
     const numPrice = Number(formPrice);
     const numSale = formSalePrice ? Number(formSalePrice) : undefined;
-    const numStock = Number(formStock) || 0;
+    const baseNumStock = Number(formStock) || 0;
+    const numStock = isHairCare
+      ? computeTotalStockFromVariants(formSizeVariants, baseNumStock)
+      : baseNumStock;
 
     const slug = formName
       .toLowerCase()
@@ -771,7 +803,7 @@ export const CategoryAddProductView: React.FC<CategoryAddProductViewProps> = ({
         activeSlotNumber
       );
 
-    const payload = {
+    const rawPayload = {
       ...(editingTargetProduct?.id ? { id: editingTargetProduct.id } : {}),
       name: formName.trim(),
       slug,
@@ -790,7 +822,8 @@ export const CategoryAddProductView: React.FC<CategoryAddProductViewProps> = ({
       shortDescription: formDescription.trim() || `${formName} - ${currentSubcat.name} by ROSHI'S.`,
       images: formImages,
       videos: formVideos,
-      sizes: formSizes.length > 0 ? formSizes : ['Standard'],
+      sizes: isHairCare ? formSizeVariants.map((v) => v.size) : formSizes.length > 0 ? formSizes : ['Standard'],
+      ...(isHairCare ? { sizeVariants: formSizeVariants, packagingType: formPackagingType.trim() || undefined } : {}),
       colors: formColors.length > 0 ? formColors : [{ name: 'Default', hex: '#111827' }],
       fabric:
         editingTargetProduct?.fabric ||
@@ -810,6 +843,7 @@ export const CategoryAddProductView: React.FC<CategoryAddProductViewProps> = ({
       newArrival: true,
       createdAt: editingTargetProduct?.createdAt || new Date().toISOString(),
     };
+    const payload = isHairCare ? sanitizeHairCareProductVariations(rawPayload) : rawPayload;
 
     setIsSavingProduct(true);
     try {
@@ -1785,58 +1819,64 @@ export const CategoryAddProductView: React.FC<CategoryAddProductViewProps> = ({
             </h4>
 
             {/* Sizes */}
-            <div>
-              <label className="block text-xs font-semibold text-stone-700 mb-2">
-                {selectedDeptId === 'herbal-oil'
-                  ? 'Pack Sizes / Variations (Click to toggle)'
-                  : 'Sizes (Click to toggle)'}
-              </label>
-              <div className="flex flex-wrap gap-2">
-                {Array.from(
-                  new Set([
-                    ...(selectedDeptId === 'herbal-oil' ? HAIR_CARE_SIZES : COMMON_SIZES),
-                    ...formSizes,
-                  ])
-                ).map((sz) => {
-                  const isSel = formSizes.includes(sz);
-                  return (
-                    <button
-                      key={sz}
-                      type="button"
-                      onClick={() => toggleSize(sz)}
-                      className={`py-1.5 px-3.5 rounded-lg text-xs font-bold border transition-all ${
-                        isSel
-                          ? 'bg-[#B91C1C] text-white border-[#B91C1C]'
-                          : 'bg-white text-stone-700 border-stone-300 hover:border-stone-400'
-                      }`}
-                    >
-                      {sz}
-                    </button>
-                  );
-                })}
-              </div>
+            {isHairCareCategory(selectedDeptId || undefined) ? (
+              <HairCareSizeVariationsEditor
+                subcategory={currentSubcat?.name || editingTargetProduct?.subcategory || ''}
+                sizeVariants={formSizeVariants}
+                onSizeVariantsChange={(next) => {
+                  setFormSizeVariants(next);
+                  setFormSizes(next.map((v) => v.size));
+                }}
+                packagingType={formPackagingType}
+                onPackagingTypeChange={setFormPackagingType}
+                basePrice={formPrice}
+                baseSalePrice={formSalePrice}
+                baseStock={formStock}
+                baseSku={formSku}
+              />
+            ) : (
+              <div>
+                <label className="block text-xs font-semibold text-stone-700 mb-2">
+                  Sizes (Click to toggle)
+                </label>
+                <div className="flex flex-wrap gap-2">
+                  {Array.from(new Set([...COMMON_SIZES, ...formSizes])).map((sz) => {
+                    const isSel = formSizes.includes(sz);
+                    return (
+                      <button
+                        key={sz}
+                        type="button"
+                        onClick={() => toggleSize(sz)}
+                        className={`py-1.5 px-3.5 rounded-lg text-xs font-bold border transition-all ${
+                          isSel
+                            ? 'bg-[#B91C1C] text-white border-[#B91C1C]'
+                            : 'bg-white text-stone-700 border-stone-300 hover:border-stone-400'
+                        }`}
+                      >
+                        {sz}
+                      </button>
+                    );
+                  })}
+                </div>
 
-              <div className="flex items-center gap-2 pt-2.5 mt-2.5 border-t border-stone-200">
-                <input
-                  type="text"
-                  placeholder={
-                    selectedDeptId === 'herbal-oil'
-                      ? 'Custom pack size (e.g. 300ml Refill Pack)'
-                      : 'Custom size (e.g. XXL)'
-                  }
-                  value={customSizeName}
-                  onChange={(e) => setCustomSizeName(e.target.value)}
-                  className="flex-1 px-3 py-1.5 bg-white border border-stone-300 rounded-lg text-xs"
-                />
-                <button
-                  type="button"
-                  onClick={handleAddCustomSize}
-                  className="py-1.5 px-3 bg-stone-700 text-white text-xs font-semibold rounded-lg hover:bg-stone-800 shrink-0"
-                >
-                  Add Variation
-                </button>
+                <div className="flex items-center gap-2 pt-2.5 mt-2.5 border-t border-stone-200">
+                  <input
+                    type="text"
+                    placeholder="Custom size (e.g. XXL)"
+                    value={customSizeName}
+                    onChange={(e) => setCustomSizeName(e.target.value)}
+                    className="flex-1 px-3 py-1.5 bg-white border border-stone-300 rounded-lg text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddCustomSize}
+                    className="py-1.5 px-3 bg-stone-700 text-white text-xs font-semibold rounded-lg hover:bg-stone-800 shrink-0"
+                  >
+                    Add Variation
+                  </button>
+                </div>
               </div>
-            </div>
+            )}
 
             {/* Colors */}
             <div>

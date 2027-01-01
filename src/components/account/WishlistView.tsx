@@ -112,12 +112,17 @@ export const WishlistView: React.FC = () => {
                   <div className="mt-4 pt-3 border-t border-stone-100 flex gap-2">
                     <button
                       onClick={() => {
-                        addToCart(product, product.sizes[0] || 'M', product.colors[0]?.name || 'Standard', 1);
+                        const isHairCare = product.category === 'herbal-oil';
+                        if (isHairCare && (product.sizes || []).length > 1) {
+                          navigate('product-detail', product.id);
+                          return;
+                        }
+                        addToCart(product, product.sizes[0] || 'Standard', product.colors[0]?.name || 'Standard', 1);
                       }}
                       className="flex-1 py-2 px-2 bg-[#B91C1C] hover:bg-[#7F1D1D] text-white text-[11px] uppercase tracking-wider font-semibold flex items-center justify-center gap-1 transition-colors"
                     >
                       <ShoppingBag className="w-3.5 h-3.5 text-[#C9AA72]" />
-                      <span>Move to Bag</span>
+                      <span>{product.category === 'herbal-oil' && (product.sizes || []).length > 1 ? 'Select Size' : 'Move to Bag'}</span>
                     </button>
                   </div>
                 </div>
